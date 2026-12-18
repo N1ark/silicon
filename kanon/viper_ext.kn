@@ -1,0 +1,48 @@
+(* Silicon-specific extensions to Int and Bool rules. *)
+
+oracle canon_on : unit -> bool
+  [@scala "() => SolverOpt.canon && !SolverOpt.inQuantifier"]
+oracle record_canon : unit -> bool
+  [@scala "() => { SolverOptStats.canonSwaps.incrementAndGet(); true }"]
+
+fn canon_safe2 (a b : t) : bool =
+  canon_on () && Int.trigger_safe a && Int.trigger_safe b && record_canon ()
+
+extend rule Int.add =
+  | minus_c: (x - #c1) + #c2 when Int.simp0 () -> x + Int (c2 - c1)
+  | cancel: (x - y) + y when Int.simp1 y -> x
+
+extend rule Int.sub =
+  | neg_lit: x - #n when n < 0 && Int.simp0 () -> x + Int (-n)
+  | plus_lit_lit: (x + #c1) - #c2 when Int.simp0 () -> x + Int (c1 - c2)
+  | cancel_sub: x - (x - z) when Int.simp1 x -> z
+
+extend rule Bool.not_ before or_ =
+  | gt: Greater (a, b) when Int.is_int_sort a && Int.simp0 () -> a <= b
+  | ge: AtLeast (a, b) when Int.is_int_sort a && Int.simp0 () -> a < b
+  | perm_lt: PermLess (a, b) when Int.simp0 () -> PermAtMost (b, a)
+  | perm_le: PermAtMost (a, b) when Int.simp0 () -> PermLess (b, a)
+
+rule greater : Greater (v1, v2) =
+  | same: x, x -> Bool.v_false
+  | canon: a, b when canon_safe2 a b -> b < a
+
+rule at_least : AtLeast (v1, v2) =
+  | same: x, x -> Bool.v_true
+  | canon: a, b when canon_safe2 a b -> b <= a
+
+rule implies : Implies (v1, v2) =
+  | true_l: true => e1 -> e1
+  | false_l: false => _ -> Bool.v_true
+  | true_r: _ => true -> Bool.v_true
+  | nested: e0 => (e10 => e11) -> (e0 && e10) => e11
+  | same: e0 => e0 -> Bool.v_true
+  | false_r: e0 => false when Int.simp0 () -> not e0
+  | self_not: e0 => not e0 when Int.simp1 e0 -> not e0
+  | not_self: not e0 => e0 when Int.simp1 e0 -> e0
+
+rule iff : Iff (v1, v2) =
+  | true_: true <=> e1 -> e1
+  | same: e0 <=> e0 -> Bool.v_true
+  | false_: false <=> e1 when Int.simp0 () -> not e1
+  | self_not: e0 <=> not e0 when Int.simp1 e0 -> Bool.v_false

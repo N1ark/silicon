@@ -1,0 +1,34 @@
+(* Silicon host language for Kanon -> Scala 2.13 rule generation.
+   Reuses Kanon's built-in `bool` module and Soteria's Lean-verified `int`
+   rules directly against Silicon's existing `viper.silicon.state.terms.Term`
+   hierarchy, with trigger-safe E-matching guards. *)
+
+[@@@lean_root "ViperKanon"]
+[@@@scala_package "viper.silicon.state.terms"]
+[@@@scala_object "KanonGeneratedViperRules"]
+[@@@scala_import "viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}"]
+[@@@scala_term "Term"]
+[@@@scala_ty "Sort"]
+[@@@scala_type_of "((t: Term) => t.sort)"]
+[@@@scala_tag_le "ViperKanonPrims.canonTagLe"]
+[@@@scala_prims "ViperKanonPrims"]
+[@@@scala_constr "Bool" "BooleanLiteral" "True" "False"]
+[@@@scala_constr "Eq" "BuiltinEquals"]
+[@@@scala_constr "Int" "IntLiteral"]
+[@@@scala_constr "Lt" "Less"]
+[@@@scala_constr "Leq" "AtMost"]
+[@@@scala_constr "And" "KanonAnd2"]
+[@@@scala_constr "Or" "KanonOr2"]
+[@@@scala_constr "Distinct" "KanonDistinct"]
+[@@@scala_constr "Var" "KanonVar"]
+[@@@scala_constr "TInt" "sorts.Int"]
+[@@@scala_constr "TBool" "sorts.Bool"]
+[@@@scala_constr "TPerm" "sorts.Perm"]
+
+use builtin "bool"
+use "int"
+use "viper_ext"
+
+type var [@ocaml "string"] [@scala "String"] [@lean "String"]
+
+node Var of var

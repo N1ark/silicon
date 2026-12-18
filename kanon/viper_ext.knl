@@ -1,0 +1,20 @@
+(* Viper/Silicon-specific extensions on top of Kanon's builtin `bool` and
+   shared `int` modules: Greater, AtLeast, Implies, Iff, Perm comparisons,
+   and extra Int rewrites used by Silicon's Terms.scala. *)
+
+[@@@lean_root "ViperExt"]
+
+use builtin "bool"
+use "int"
+
+sort TPerm
+
+node Greater : TInt -> TInt -> TBool [@fold Int.z_gt]
+node AtLeast : TInt -> TInt -> TBool [@fold Int.z_geq]
+node Implies : TBool -> TBool -> TBool
+node Iff : TBool -> TBool -> TBool [@comm]
+node PermLess : TPerm -> TPerm -> TBool
+node PermAtMost : TPerm -> TPerm -> TBool
+
+infix "=>" = Implies, implies
+infix "<=>" = Iff, iff

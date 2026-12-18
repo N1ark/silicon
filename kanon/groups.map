@@ -1,0 +1,146 @@
+# Rule-group map for Silicon's Kanon-generated Int + Bool rules.
+# NON_HOST_SAFE disables Bool.eq arms whose RHS is not a Scala `BooleanTerm`,
+# De Morgan arms on Bool.not_, and Ite->And/Or rewrites that reshape triggers.
+
+@comm = CANON
+
+# Core / unused built-in Bool rules
+Bool.and_.* = SIMP_BOOL
+Bool.or_.* = SIMP_BOOL
+Bool.distinct.* = SIMP_BOOL
+Bool.eq_untyped.* = CORE
+
+# Bool.not_
+Bool.not_.true_ = STOCK
+Bool.not_.false_ = STOCK
+Bool.not_.not = STOCK
+Bool.not_.lt = SIMP_BOOL
+Bool.not_.leq = SIMP_BOOL
+Bool.not_.gt = SIMP_BOOL
+Bool.not_.ge = SIMP_BOOL
+Bool.not_.perm_lt = SIMP_BOOL
+Bool.not_.perm_le = SIMP_BOOL
+Bool.not_.or_ = NON_HOST_SAFE
+Bool.not_.and_ = NON_HOST_SAFE
+Bool.not_.ite = NON_HOST_SAFE
+Bool.not_.distinct = NON_HOST_SAFE
+
+# Bool.ite
+Bool.ite.true_ = STOCK
+Bool.ite.false_ = STOCK
+Bool.ite.bool = STOCK
+Bool.ite.not_bool = STOCK
+Bool.ite.same = STOCK
+Bool.ite.not_guard = SIMP_BOOL
+Bool.ite.ite_then = SIMP_BOOL
+Bool.ite.ite_else = SIMP_BOOL
+Bool.ite.false_then = NON_HOST_SAFE
+Bool.ite.true_then = NON_HOST_SAFE
+Bool.ite.false_else = NON_HOST_SAFE
+Bool.ite.true_else = NON_HOST_SAFE
+Bool.ite.guard_then = NON_HOST_SAFE
+Bool.ite.guard_else = NON_HOST_SAFE
+Bool.ite.and_ite_then = NON_HOST_SAFE
+Bool.ite.or_ite_else = NON_HOST_SAFE
+
+# Bool.eq (BuiltinEquals -> must return BooleanTerm!)
+Bool.eq.same = STOCK
+Bool.eq.bools = STOCK
+Bool.eq.ints = SIMP_CMP
+Bool.eq.plus_same = SIMP_CMP
+Bool.eq.plus_plus = SIMP_CMP
+Bool.eq.plus_lit = SIMP_CMP
+Bool.eq.minus_lit = SIMP_CMP
+Bool.eq.times_lit = SIMP_CMP
+Bool.eq.nots = SIMP_BOOL
+Bool.eq.true_ = NON_HOST_SAFE
+Bool.eq.false_ = NON_HOST_SAFE
+Bool.eq.ite_ite = NON_HOST_SAFE
+
+# Int.add / sub / mul / div / mod_
+Int.add.lits = STOCK
+Int.add.unit_zero = STOCK
+Int.add.assoc = SIMP_ARITH
+Int.add.minus_c = SIMP_ARITH
+Int.add.cancel = SIMP_ARITH
+
+Int.sub.lits = STOCK
+Int.sub.unit_zero = STOCK
+Int.sub.same = STOCK
+Int.sub.lit_sub_lit = SIMP_ARITH
+Int.sub.sub_lit_lit = SIMP_ARITH
+Int.sub.lit_lit_sub = SIMP_ARITH
+Int.sub.lit_sub_lit_r = SIMP_ARITH
+Int.sub.plus_l = SIMP_ARITH
+Int.sub.plus_r = SIMP_ARITH
+Int.sub.neg_lit = SIMP_ARITH
+Int.sub.plus_lit_lit = SIMP_ARITH
+Int.sub.cancel_sub = SIMP_ARITH
+
+Int.mul.lits = STOCK
+Int.mul.zero_zero = STOCK
+Int.mul.unit_one = STOCK
+Int.mul.assoc = SIMP_ARITH
+
+Int.div.* = SIMP_ARITH
+Int.mod_.* = SIMP_ARITH
+
+# Int.lt / leq
+Int.lt.lits = STOCK
+Int.lt.same = STOCK
+Int.lt.plus_r = SIMP_CMP
+Int.lt.plus_l = SIMP_CMP
+Int.lt.plus_plus = SIMP_CMP
+Int.lt.plus_lit = SIMP_CMP
+Int.lt.lit_plus = SIMP_CMP
+Int.lt.minus_lit = SIMP_CMP
+Int.lt.lit_minus_lit = SIMP_CMP
+Int.lt.lit_minus = SIMP_CMP
+Int.lt.lit_lit_minus = SIMP_CMP
+Int.lt.lit_times = SIMP_CMP
+Int.lt.times_lit = SIMP_CMP
+Int.lt.mod_lit = SIMP_CMP
+Int.lt.lit_mod = SIMP_CMP
+Int.lt.lit_ite = SIMP_CMP
+Int.lt.ite_lit = SIMP_CMP
+
+Int.leq.lits = STOCK
+Int.leq.same = STOCK
+Int.leq.plus_r = SIMP_CMP
+Int.leq.plus_l = SIMP_CMP
+Int.leq.plus_plus = SIMP_CMP
+Int.leq.plus_lit = SIMP_CMP
+Int.leq.lit_plus = SIMP_CMP
+Int.leq.minus_lit = SIMP_CMP
+Int.leq.lit_minus_lit = SIMP_CMP
+Int.leq.lit_minus = SIMP_CMP
+Int.leq.lit_lit_minus = SIMP_CMP
+Int.leq.lit_times = SIMP_CMP
+Int.leq.times_lit = SIMP_CMP
+Int.leq.mod_lit = SIMP_CMP
+Int.leq.lit_mod = SIMP_CMP
+Int.leq.lit_ite = SIMP_CMP
+Int.leq.ite_lit = SIMP_CMP
+
+# Viper_ext
+Viper_ext.greater.lits = STOCK
+Viper_ext.greater.same = STOCK
+Viper_ext.greater.canon = CANON
+
+Viper_ext.at_least.lits = STOCK
+Viper_ext.at_least.same = STOCK
+Viper_ext.at_least.canon = CANON
+
+Viper_ext.implies.true_l = STOCK
+Viper_ext.implies.false_l = STOCK
+Viper_ext.implies.true_r = STOCK
+Viper_ext.implies.nested = STOCK
+Viper_ext.implies.same = STOCK
+Viper_ext.implies.false_r = SIMP_BOOL
+Viper_ext.implies.self_not = SIMP_BOOL
+Viper_ext.implies.not_self = SIMP_BOOL
+
+Viper_ext.iff.true_ = STOCK
+Viper_ext.iff.same = STOCK
+Viper_ext.iff.false_ = SIMP_BOOL
+Viper_ext.iff.self_not = SIMP_BOOL

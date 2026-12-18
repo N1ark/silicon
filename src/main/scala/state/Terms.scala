@@ -7,7 +7,6 @@
 package viper.silicon.state.terms
 
 import java.util.concurrent.atomic.AtomicInteger
-import scala.annotation.tailrec
 import scala.reflect.ClassTag
 import viper.silver.ast
 import viper.silicon.common.collections.immutable.InsertionOrderedSet
@@ -660,6 +659,7 @@ sealed trait BooleanLiteral extends BooleanTerm with Literal {
 
 object BooleanLiteral extends (Boolean => BooleanLiteral) {
   def apply(b: Boolean): BooleanLiteral = if (b) True else False
+  def unapply(b: BooleanLiteral): Option[Boolean] = Some(b.value)
 }
 
 case object True extends BooleanLiteral {
@@ -897,12 +897,19 @@ class Plus(val p0: Term, val p1: Term)
 
 object Plus extends CondFlyweightTermFactory[(Term, Term), Plus] {
   import predef.Zero
+  import viper.silicon.decider.SolverOpt
 
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (t0, Zero) => t0
-    case (Zero, t1) => t1
-    case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 + n1)
-    case (e0, e1) => createIfNonExistent(e0, e1)
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp || SolverOpt.canon) {
+      return KanonGeneratedViperRules.add(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    v0 match {
+      case (t0, Zero) => t0
+      case (Zero, t1) => t1
+      case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 + n1)
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Plus = new Plus(args._1, args._2)
@@ -915,12 +922,19 @@ class Minus(val p0: Term, val p1: Term)
 
 object Minus extends CondFlyweightTermFactory[(Term, Term), Minus] {
   import predef.Zero
+  import viper.silicon.decider.SolverOpt
 
-  override def apply(v1: (Term, Term)) = v1 match {
-    case (t0, Zero) => t0
-    case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 - n1)
-    case (t0, t1) if t0 == t1 => Zero
-    case (e0, e1) => createIfNonExistent(e0, e1)
+  override def apply(v1: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v1)
+    if (SolverOpt.simp) {
+      return KanonGeneratedViperRules.sub(v1._1, v1._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    v1 match {
+      case (t0, Zero) => t0
+      case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 - n1)
+      case (t0, t1) if t0 == t1 => Zero
+      case _ => createIfNonExistent(v1)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Minus = new Minus(args._1, args._2)
@@ -933,14 +947,21 @@ class Times(val p0: Term, val p1: Term)
 
 object Times extends CondFlyweightTermFactory[(Term, Term), Times] {
   import predef.{One, Zero}
+  import viper.silicon.decider.SolverOpt
 
-  override def apply(v0: (Term, Term)) =v0 match {
-    case (_, Zero) => Zero
-    case (Zero, _) => Zero
-    case (t0, One) => t0
-    case (One, t1) => t1
-    case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 * n1)
-    case (e0, e1) => createIfNonExistent(e0, e1)
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp || SolverOpt.canon) {
+      return KanonGeneratedViperRules.mul(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    v0 match {
+      case (_, Zero) => Zero
+      case (Zero, _) => Zero
+      case (t0, One) => t0
+      case (One, t1) => t1
+      case (IntLiteral(n0), IntLiteral(n1)) => IntLiteral(n0 * n1)
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Times = new Times(args._1, args._2)
@@ -952,7 +973,17 @@ class Div(val p0: Term, val p1: Term) extends ArithmeticTerm
   override val op = "/"
 }
 
-object Div extends CondFlyweightFactory[(Term, Term), Div, Div] {
+object Div extends CondFlyweightTermFactory[(Term, Term), Div] {
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp) {
+      return KanonGeneratedViperRules.div(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    createIfNonExistent(v0)
+  }
+
   override def actualCreate(args: (Term, Term)): Div = new Div(args._1, args._2)
 }
 
@@ -962,7 +993,17 @@ class Mod(val p0: Term, val p1: Term) extends ArithmeticTerm
   override val op = "%"
 }
 
-object Mod extends CondFlyweightFactory[(Term, Term), Mod, Mod] {
+object Mod extends CondFlyweightTermFactory[(Term, Term), Mod] {
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp) {
+      return KanonGeneratedViperRules.mod_(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    createIfNonExistent(v0)
+  }
+
   override def actualCreate(args: (Term, Term)): Mod = new Mod(args._1, args._2)
 }
 
@@ -983,12 +1024,19 @@ class Not(val p: Term) extends BooleanTerm
 }
 
 object Not extends CondFlyweightTermFactory[Term, Not] {
+  import viper.silicon.decider.SolverOpt
 
-  override def apply(e0: Term) = e0 match {
-    case Not(e1) => e1
-    case True => False
-    case False => True
-    case _ => createIfNonExistent(e0)
+  override def apply(e0: Term): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(e0)
+    if (SolverOpt.simp) {
+      return KanonGeneratedViperRules.not_(e0, createIfNonExistent)
+    }
+    e0 match {
+      case Not(e1) => e1
+      case True => False
+      case False => True
+      case _ => createIfNonExistent(e0)
+    }
   }
   override def actualCreate(args: Term): Not = new Not(args)
 }
@@ -1022,7 +1070,23 @@ object Or extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, O
       case Seq() => False
       case Seq(t) => t
       case _ if disjuncts.contains(True) => True
-      case _ => createIfNonExistent(disjuncts)
+      case _ =>
+        import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+        if (SolverOpt.simp && !SolverOpt.inQuantifier) {
+          val set = disjuncts.toSet
+          if (disjuncts.exists { case Not(inner) => set.contains(inner) && !TermOptHelpers.hasTriggerableApp(inner); case _ => false }) {
+            SolverOptStats.simpRewrites.incrementAndGet()
+            return True
+          }
+        }
+        val ordered =
+          if (SolverOpt.canon && !SolverOpt.inQuantifier &&
+              disjuncts.forall(d => d.sort == sorts.Bool && !TermOptHelpers.hasTriggerableApp(d))) {
+            val s = disjuncts.sortWith((a, b) => TermOptHelpers.termOrder(a, b) < 0)
+            if (s != disjuncts) SolverOptStats.canonSwaps.incrementAndGet()
+            s
+          } else disjuncts
+        createIfNonExistent(ordered)
     }
   }
 
@@ -1055,7 +1119,23 @@ object And extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, 
       case Seq() => True
       case Seq(t) => t
       case _ if conjuncts.contains(False) => False
-      case _ => createIfNonExistent(conjuncts)
+      case _ =>
+        import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+        if (SolverOpt.simp && !SolverOpt.inQuantifier) {
+          val set = conjuncts.toSet
+          if (conjuncts.exists { case Not(inner) => set.contains(inner) && !TermOptHelpers.hasTriggerableApp(inner); case _ => false }) {
+            SolverOptStats.simpRewrites.incrementAndGet()
+            return False
+          }
+        }
+        val ordered =
+          if (SolverOpt.canon && !SolverOpt.inQuantifier &&
+              conjuncts.forall(c => c.sort == sorts.Bool && !TermOptHelpers.hasTriggerableApp(c))) {
+            val s = conjuncts.sortWith((a, b) => TermOptHelpers.termOrder(a, b) < 0)
+            if (s != conjuncts) SolverOptStats.canonSwaps.incrementAndGet()
+            s
+          } else conjuncts
+        createIfNonExistent(ordered)
     }
   }
 
@@ -1069,14 +1149,21 @@ class Implies(val p0: Term, val p1: Term) extends BooleanTerm
 }
 
 object Implies extends CondFlyweightTermFactory[(Term, Term), Implies] {
-  @tailrec
-  override def apply(v0: (Term, Term)): Term = v0 match {
-    case (True, e1) => e1
-    case (False, _) => True
-    case (_, True) => True
-    case (e0, Implies(e10, e11)) => Implies(And(e0, e10), e11)
-    case (e0, e1) if e0 == e1 => True
-    case (e0, e1) => createIfNonExistent(e0, e1)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp) {
+      return KanonGeneratedViperRules.implies(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    v0 match {
+      case (True, e1) => e1
+      case (False, _) => True
+      case (_, True) => True
+      case (e0, Implies(e10, e11)) => Implies(And(e0, e10), e11)
+      case (e0, e1) if e0 == e1 => True
+      case (e0, e1) => createIfNonExistent(e0, e1)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Implies = new Implies(args._1, args._2)
@@ -1089,11 +1176,19 @@ class Iff(val p0: Term, val p1: Term) extends BooleanTerm
 }
 
 object Iff extends CondFlyweightTermFactory[(Term, Term), Iff] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (True, e1) => e1
-    case (e0, True) => e0
-    case (e0, e1) if e0 == e1 => True
-    case (e0, e1) => createIfNonExistent(e0, e1)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp || SolverOpt.canon) {
+      return KanonGeneratedViperRules.iff(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    }
+    v0 match {
+      case (True, e1) => e1
+      case (e0, True) => e0
+      case (e0, e1) if e0 == e1 => True
+      case (e0, e1) => createIfNonExistent(e0, e1)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Iff = new Iff(args._1, args._2)
@@ -1110,13 +1205,21 @@ class Ite private[terms] (val t0: Term, val t1: Term, val t2: Term)
 }
 
 object Ite extends CondFlyweightTermFactory[(Term, Term, Term), Ite] {
-  override def apply(v0: (Term, Term, Term)) = v0 match {
-    case (_, e1, e2) if e1 == e2 => e1
-    case (True, e1, _) => e1
-    case (False, _, e2) => e2
-    case (e0, True, False) => e0
-    case (e0, False, True) => Not(e0)
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    if (SolverOpt.simp && !SolverOpt.inQuantifier) {
+      return KanonGeneratedViperRules.ite(v0._1, v0._2, v0._3, (a, b, c) => createIfNonExistent((a, b, c)))
+    }
+    v0 match {
+      case (_, e1, e2) if e1 == e2 => e1
+      case (True, e1, _) => e1
+      case (False, _, e2) => e2
+      case (e0, True, False) => e0
+      case (e0, False, True) => Not(e0)
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term, Term)): Ite = new Ite(args._1, args._2, args._3)
@@ -1136,8 +1239,8 @@ object Equals extends ((Term, Term) => BooleanTerm) {
     // Note that the syntactic simplifications (first two cases) can interfere with triggering
     // if they eliminate potential trigger terms.
     (e0, e1) match {
-      case (`e0`, `e0`) => True
-      case (l1: Literal, l2: Literal) => BooleanLiteral(l1 == l2)
+      case (`e0`, `e0`) if !viper.silicon.decider.SolverOpt.rawTerms => True
+      case (l1: Literal, l2: Literal) if !viper.silicon.decider.SolverOpt.rawTerms => BooleanLiteral(l1 == l2)
       case _ =>
         e0.sort match {
           case sorts.Snap =>
@@ -1174,13 +1277,20 @@ class BuiltinEquals private[terms] (val p0: Term, val p1: Term)
     extends ConditionalFlyweightBinaryOp[BuiltinEquals] with Equals
 
 object BuiltinEquals extends CondFlyweightFactory[(Term, Term), BooleanTerm, BuiltinEquals] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (v0: Var, v1: Var) if v0 == v1 => True
-    case (p0: PermLiteral, p1: PermLiteral) =>
-      // NOTE: The != case is only justified because permission literals are stored in a normal form
-      // such that two literals are semantically equivalent iff they are syntactically equivalent.
-      BooleanLiteral(p0.literal == p1.literal)
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): BooleanTerm = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (v0: Var, v1: Var) if v0 == v1 => True
+      case (p0: PermLiteral, p1: PermLiteral) =>
+        // NOTE: The != case is only justified because permission literals are stored in a normal form
+        // such that two literals are semantically equivalent iff they are syntactically equivalent.
+        BooleanLiteral(p0.literal == p1.literal)
+      case (e0, e1) if (SolverOpt.simp || SolverOpt.canon) && !SolverOpt.inQuantifier =>
+        KanonGeneratedViperRules.eq(e0, e1, (a, b) => createIfNonExistent((a, b))).asInstanceOf[BooleanTerm]
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): BuiltinEquals = new BuiltinEquals(args._1, args._2)
@@ -1206,11 +1316,18 @@ class Less private[terms] (val p0: Term, val p1: Term) extends ComparisonTerm
 }
 
 object Less extends /* OptimisingBinaryArithmeticOperation with */ CondFlyweightTermFactory[(Term, Term), Less] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 < n1)
-    case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal < pl1.literal)
-    case (t0, t1) if t0 == t1 => False
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal < pl1.literal)
+      case (e0, e1) if SolverOpt.simp =>
+        KanonGeneratedViperRules.lt(e0, e1, (a, b) => createIfNonExistent((a, b)))
+      case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 < n1)
+      case (t0, t1) if t0 == t1 => False
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Less = new Less(args._1, args._2)
@@ -1225,11 +1342,18 @@ class AtMost private[terms] (val p0: Term, val p1: Term)
 }
 
 object AtMost extends /* OptimisingBinaryArithmeticOperation with */ CondFlyweightTermFactory[(Term, Term), AtMost] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 <= n1)
-    case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal <= pl1.literal)
-    case (t0, t1) if t0 == t1 => True
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal <= pl1.literal)
+      case (e0, e1) if SolverOpt.simp =>
+        KanonGeneratedViperRules.leq(e0, e1, (a, b) => createIfNonExistent((a, b)))
+      case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 <= n1)
+      case (t0, t1) if t0 == t1 => True
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): AtMost = new AtMost(args._1, args._2)
@@ -1244,11 +1368,18 @@ class Greater private[terms] (val p0: Term, val p1: Term)
 }
 
 object Greater extends /* OptimisingBinaryArithmeticOperation with */ CondFlyweightTermFactory[(Term, Term), Greater] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 > n1)
-    case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal > pl1.literal)
-    case (t0, t1) if t0 == t1 => False
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal > pl1.literal)
+      case (e0, e1) if SolverOpt.simp || SolverOpt.canon =>
+        KanonGeneratedViperRules.greater(e0, e1, (a, b) => createIfNonExistent((a, b)))
+      case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 > n1)
+      case (t0, t1) if t0 == t1 => False
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): Greater = new Greater(args._1, args._2)
@@ -1263,11 +1394,18 @@ class AtLeast private[terms] (val p0: Term, val p1: Term)
 }
 
 object AtLeast extends /* OptimisingBinaryArithmeticOperation with */ CondFlyweightTermFactory[(Term, Term), AtLeast] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 >= n1)
-    case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal >= pl1.literal)
-    case (t0, t1) if t0 == t1 => True
-    case _ => createIfNonExistent(v0)
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (pl0: PermLiteral, pl1: PermLiteral) => BooleanLiteral(pl0.literal >= pl1.literal)
+      case (e0, e1) if SolverOpt.simp || SolverOpt.canon =>
+        KanonGeneratedViperRules.at_least(e0, e1, (a, b) => createIfNonExistent((a, b)))
+      case (IntLiteral(n0), IntLiteral(n1)) => BooleanLiteral(n0 >= n1)
+      case (t0, t1) if t0 == t1 => True
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): AtLeast = new AtLeast(args._1, args._2)
@@ -1360,7 +1498,9 @@ object WildcardSimplifyingPermTimes extends ((Term, Term) => Term) {
 }
 
 object PermTimes extends CondFlyweightTermFactory[(Term, Term), PermTimes] {
-  override def apply(v0: (Term, Term)) = v0 match {
+  import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+
+  override def apply(v0: (Term, Term)): Term = v0 match {
     case (FullPerm, t) => t
     case (t, FullPerm) => t
     case (NoPerm, _) => NoPerm
@@ -1372,7 +1512,13 @@ object PermTimes extends CondFlyweightTermFactory[(Term, Term), PermTimes] {
     case (PermMinus(t1, t2), t3) => PermMinus(PermTimes(t1, t3), PermTimes(t2, t3))
     case (t1, PermMinus(t2, t3)) => PermMinus(PermTimes(t1, t2), PermTimes(t1, t3))
     case (t1, Ite(c, t2, t3)) => Ite(c, PermTimes(t1, t2), PermTimes(t1, t3))
-    case (_, _) => createIfNonExistent(v0)
+    case (e0, e1) =>
+      if (SolverOpt.canon && !SolverOpt.inQuantifier &&
+          !TermOptHelpers.hasTriggerableApp(e0) && !TermOptHelpers.hasTriggerableApp(e1) &&
+          TermOptHelpers.termOrder(e0, e1) > 0) {
+        SolverOptStats.canonSwaps.incrementAndGet()
+        createIfNonExistent((e1, e0))
+      } else createIfNonExistent(v0)
   }
 
   override def actualCreate(args: (Term, Term)): PermTimes = new PermTimes(args._1, args._2)
@@ -1452,6 +1598,8 @@ class PermPlus private[terms] (val p0: Term, val p1: Term)
 }
 
 object PermPlus extends CondFlyweightTermFactory[(Term, Term), PermPlus] {
+  import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+
   override def apply(v0: (Term, Term)): Term = v0 match {
     case (NoPerm, t1) => t1
     case (t0, NoPerm) => t0
@@ -1461,8 +1609,27 @@ object PermPlus extends CondFlyweightTermFactory[(Term, Term), PermPlus] {
     case (t0, PermMinus(t10, t11)) if t11 == t0 => t10
     case (PermNegation(p0), p1) => PermMinus(p1, p0)
     case (p0, PermNegation(p1)) => PermMinus(p0, p1)
+    case (e0, e1) =>
+      if (SolverOpt.simp && !SolverOpt.inQuantifier) {
+        (e0, e1) match {
+          case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) =>
+            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
+          case (p1: PermLiteral, PermPlus(x, p2: PermLiteral)) =>
+            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
+          case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) =>
+            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p2.literal - p1.literal))
+          case _ => finishCreate(e0, e1)
+        }
+      } else finishCreate(e0, e1)
+  }
 
-    case (_, _) => createIfNonExistent(v0)
+  private def finishCreate(e0: Term, e1: Term): PermPlus = {
+    if (SolverOpt.canon && !SolverOpt.inQuantifier &&
+        !TermOptHelpers.hasTriggerableApp(e0) && !TermOptHelpers.hasTriggerableApp(e1) &&
+        TermOptHelpers.termOrder(e0, e1) > 0) {
+      SolverOptStats.canonSwaps.incrementAndGet()
+      createIfNonExistent((e1, e0))
+    } else createIfNonExistent((e0, e1))
   }
 
   override def actualCreate(args: (Term, Term)): PermPlus = new PermPlus(args._1, args._2)
@@ -1482,6 +1649,8 @@ class PermMinus private[terms] (val p0: Term, val p1: Term)
 }
 
 object PermMinus extends CondFlyweightTermFactory[(Term, Term), PermMinus] {
+  import viper.silicon.decider.{SolverOpt, SolverOptStats}
+
   override def apply(v0: (Term, Term)): Term = v0 match {
     case (t0, NoPerm) => t0
     case (p0, p1) if p0 == p1 => NoPerm
@@ -1490,6 +1659,10 @@ object PermMinus extends CondFlyweightTermFactory[(Term, Term), PermMinus] {
     case (PermPlus(p0, p1), p2) if p0 == p2 => p1
     case (PermPlus(p0, p1), p2) if p1 == p2 => p0
     case (p0, PermNegation(p1)) => PermPlus(p0, p1)
+    case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
+      SolverOptStats.simpRewrites.incrementAndGet(); PermMinus(x, FractionPermLiteral(p1.literal + p2.literal))
+    case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
+      SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal - p2.literal))
     case (_, _) => createIfNonExistent(v0)
   }
 

@@ -1,0 +1,32 @@
+(* Mathematical integers — shared with Soteria's Lean-verified
+   tiny_values/kanon/int.knl, adapted for Silicon's Int/Bool theories
+   (SMT-LIB Euclidean div/mod; no Z3-specific Rem or OCaml Encoding). *)
+
+[@@@lean_root "ViperInt"]
+
+use builtin "bool"
+
+node Int of int : TInt
+node Plus : TInt -> TInt -> TInt [@comm] [@unit 0] [@fold z_add]
+node Minus : TInt -> TInt -> TInt [@unit 0] [@fold z_sub]
+node Times : TInt -> TInt -> TInt [@comm] [@unit 1] [@absorb 0] [@fold z_mul]
+(** Euclidean division: SMT-LIB's [div]. *)
+node Div : TInt -> TNonzero -> TInt
+(** Euclidean modulo: SMT-LIB's [mod]. *)
+node Mod : TInt -> TNonzero -> TInt
+node Lt : TInt -> TInt -> TBool [@fold z_lt]
+node Leq : TInt -> TInt -> TBool [@fold z_leq]
+
+sort TInt
+(** The integers that are not zero: the divisors. *)
+subsort TNonzero : TInt [@lean "Nonzero"]
+
+notation Int
+
+infix "+" = Plus, add
+infix "-" = Minus, sub
+infix "*" = Times, mul
+infix "/" = Div, div
+infix "mod" = Mod, mod_
+infix "<" = Lt, lt
+infix "<=" = Leq, leq

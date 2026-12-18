@@ -1,0 +1,208 @@
+(* Mathematical integer rules — shared with Soteria's Lean-verified
+   tiny_values/kanon/int.kn, augmented with opaque E-matching trigger-safety
+   oracles so rules never fire inside quantifiers or drop triggerable Apps.
+   Because oracles only strengthen `when` guards, all Lean soundness proofs
+   carry over without additional axioms. *)
+
+(* {1 Primitives & Oracles} *)
+
+(* Euclidean division/modulo (SMT-LIB) and truncating division toward zero.
+   Total on 0: [ediv x 0 = 0], [emod x 0 = x], [tdiv x 0 = 0]. *)
+prim ediv : int -> int -> int
+  [@ocaml "fun x y -> if Z.equal y Z.zero then Z.zero else Z.ediv x y"]
+  [@scala "ViperKanonPrims.ediv"]
+prim emod : int -> int -> int
+  [@ocaml "fun x y -> if Z.equal y Z.zero then x else Z.erem x y"]
+  [@scala "ViperKanonPrims.emod"]
+prim tdiv : int -> int -> int
+  [@ocaml "fun x y -> if Z.equal y Z.zero then Z.zero else Z.div x y"]
+  [@scala "ViperKanonPrims.tdiv"]
+
+(* Host E-matching trigger-safety & ablation-flag oracles *)
+oracle simp_on : unit -> bool
+  [@scala "() => SolverOpt.simp && !SolverOpt.inQuantifier"]
+oracle trigger_safe : t -> bool
+  [@scala "(t: Term) => !TermOptHelpers.hasTriggerableApp(t)"]
+oracle is_int_sort : t -> bool
+  [@scala "(t: Term) => t.sort == sorts.Int"]
+oracle record_simp : unit -> bool
+  [@scala "() => { SolverOptStats.simpRewrites.incrementAndGet(); true }"]
+
+(* {1 Helpers} *)
+
+fn z_add (x y : int) : int = x + y
+fn z_sub (x y : int) : int = x - y
+fn z_mul (x y : int) : int = x * y
+fn z_lt (x y : int) : bool = x < y
+fn z_leq (x y : int) : bool = x <= y
+fn z_gt (x y : int) : bool = x > y
+fn z_geq (x y : int) : bool = x >= y
+
+fn simp0 (_ : unit) : bool = simp_on () && record_simp ()
+fn simp1 (a : t) : bool = simp_on () && trigger_safe a && record_simp ()
+
+(* whether [n] divides [z] *)
+fn divides (n z : int) : bool = emod z n = 0
+
+(* whether the value of [v] is surely a multiple of [n] *)
+fn is_multiple (v : t) (n : int) : bool =
+  match v with
+  | Int z -> divides n z
+  | a + b -> is_multiple a n && is_multiple b n
+  | a - b -> is_multiple a n && is_multiple b n
+  | a * b -> is_multiple a n || is_multiple b n
+  | _ -> false
+
+fn neg (v : TInt) : TInt =
+  match v with
+  | Int z -> Int (-z)
+  | _ -> Int 0 - v
+
+(* {1 Rules — shared with Soteria's tiny_values/kanon/int.kn} *)
+
+rule add : Plus (v1, v2) =
+  | assoc: (x + #a) + #b when simp0 () -> x + Int (a + b)
+
+rule sub : Minus (v1, v2) =
+  | same: x - x -> Int 0
+  | lit_sub_lit: (#a - x) - #b when simp0 () -> Int (a - b) - x
+  | sub_lit_lit: (x - #a) - #b when simp0 () -> x - Int (a + b)
+  | lit_lit_sub: #a - (#b - x) when simp0 () -> Int (a - b) + x
+  | lit_sub_lit_r: #a - (x - #b) when simp0 () -> Int (a + b) - x
+  | plus_l: (x + y) - x when simp1 x -> y
+  | plus_r: x - (x + y) when simp1 x -> Int 0 - y
+
+rule mul : Times (v1, v2) =
+  | assoc: (x * #a) * #b when simp0 () -> x * Int (a * b)
+
+rule div : Div (v1, v2) =
+  | unit_one: x / Int 1 when simp0 () -> x
+  | zero_l: Int 0 / #b when b <> 0 && simp0 () -> Int 0
+  | lits: #a / #b when b <> 0 && simp0 () -> Int (ediv a b)
+  | mul_lit: (x * #a) / #b when a = b && b <> 0 && simp0 () -> x
+
+rule mod_ : Mod (v1, v2) =
+  | one: x mod Int 1 when simp1 x -> Int 0
+  | zero_l: Int 0 mod #b when b <> 0 && simp0 () -> Int 0
+  | is_multiple: x mod #n when n <> 0 && is_multiple x n && simp1 x -> Int 0
+  | lits: #a mod #b when b <> 0 && simp0 () -> Int (emod a b)
+  | mod_idem: (x mod d) mod d when simp0 () -> x mod d
+  | mod_mod: (x mod #a) mod #b when b <> 0 && a >= b && divides b a && simp0 () ->
+      x mod v2
+  | plus_mod:
+      (x + (l mod #a)) mod #b
+      when b <> 0 && a >= b && divides b a && simp0 () ->
+      (x + l) mod v2
+
+rule lt : Lt (v1, v2) =
+  | same: x < x -> Bool.v_false
+  | plus_r: x < x + y when is_int_sort x && simp1 x -> Int 0 < y
+  | plus_l: x + y < x when is_int_sort x && simp1 x -> y < Int 0
+  | plus_plus: x + y < x + z when is_int_sort x && simp1 x -> y < z
+  | plus_lit: x + #a < #b when is_int_sort x && simp0 () -> x < Int (b - a)
+  | lit_plus: #b < x + #a when is_int_sort x && simp0 () -> Int (b - a) < x
+  | minus_lit: x - #a < #b when is_int_sort x && simp0 () -> x < Int (b + a)
+  | lit_minus_lit: #a - x < #b when is_int_sort x && simp0 () -> Int (a - b) < x
+  | lit_minus: #b < x - #a when is_int_sort x && simp0 () -> Int (b + a) < x
+  | lit_lit_minus: #b < #a - x when is_int_sort x && simp0 () -> x < Int (a - b)
+  | lit_times:
+      #y < x * #k
+      when is_int_sort x && (k <> 0 || trigger_safe x) && simp0 () ->
+      if k = 0 then Bool.of_bool (y < 0)
+      else if divides k y || 0 < y then
+        if 0 < k then Int (tdiv y k) < x else x < Int (tdiv y k)
+      else if 0 < k then Int (tdiv y k) <= x
+      else x <= Int (tdiv y k)
+  | times_lit:
+      x * #k < #y
+      when is_int_sort x && (k <> 0 || trigger_safe x) && simp0 () ->
+      if k = 0 then Bool.of_bool (0 < y)
+      else if divides k y || y < 0 then
+        if 0 < k then x < Int (tdiv y k) else Int (tdiv y k) < x
+      else if 0 < k then x <= Int (tdiv y k)
+      else Int (tdiv y k) <= x
+  | mod_lit:
+      (_ mod #k) < #y
+      when k <> 0 && k <= y && -k <= y && simp1 v1 ->
+      Bool.v_true
+  | lit_mod:
+      #y < (_ mod #k)
+      when k <> 0 && y < -k && y < k && simp1 v2 ->
+      Bool.v_true
+  | lit_ite:
+      #_, Ite (b, t, e)
+      when is_int_sort t && simp0 () ->
+      Bool.ite b (v1 < t) (v1 < e)
+  | ite_lit:
+      Ite (b, t, e), #_
+      when is_int_sort t && simp0 () ->
+      Bool.ite b (t < v2) (e < v2)
+
+rule leq : Leq (v1, v2) =
+  | same: x <= x -> Bool.v_true
+  | plus_r: x <= x + y when is_int_sort x && simp1 x -> Int 0 <= y
+  | plus_l: x + y <= x when is_int_sort x && simp1 x -> y <= Int 0
+  | plus_plus: x + y <= x + z when is_int_sort x && simp1 x -> y <= z
+  | plus_lit: x + #a <= #b when is_int_sort x && simp0 () -> x <= Int (b - a)
+  | lit_plus: #b <= x + #a when is_int_sort x && simp0 () -> Int (b - a) <= x
+  | minus_lit: x - #a <= #b when is_int_sort x && simp0 () -> x <= Int (b + a)
+  | lit_minus_lit: #a - x <= #b when is_int_sort x && simp0 () ->
+      Int (a - b) <= x
+  | lit_minus: #b <= x - #a when is_int_sort x && simp0 () -> Int (b + a) <= x
+  | lit_lit_minus: #b <= #a - x when is_int_sort x && simp0 () ->
+      x <= Int (a - b)
+  | lit_times:
+      #y <= x * #k
+      when is_int_sort x && (k <> 0 || trigger_safe x) && simp0 () ->
+      if k = 0 then Bool.of_bool (y <= 0)
+      else if divides k y || y < 0 then
+        if 0 < k then Int (tdiv y k) <= x else x <= Int (tdiv y k)
+      else if 0 < k then Int (tdiv y k) < x
+      else x < Int (tdiv y k)
+  | times_lit:
+      x * #k <= #y
+      when is_int_sort x && (k <> 0 || trigger_safe x) && simp0 () ->
+      if k = 0 then Bool.of_bool (0 <= y)
+      else if divides k y || 0 < y then
+        if 0 < k then x <= Int (tdiv y k) else Int (tdiv y k) <= x
+      else if 0 < k then x < Int (tdiv y k)
+      else Int (tdiv y k) < x
+  | mod_lit:
+      (_ mod #k) <= #y
+      when k <> 0 && k <= y && -k <= y && simp1 v1 ->
+      Bool.v_true
+  | lit_mod:
+      #y <= (_ mod #k)
+      when k <> 0 && y <= 0 && simp1 v2 ->
+      Bool.v_true
+  | lit_ite:
+      #_, Ite (b, t, e)
+      when is_int_sort t && simp0 () ->
+      Bool.ite b (v1 <= t) (v1 <= e)
+  | ite_lit:
+      Ite (b, t, e), #_
+      when is_int_sort t && simp0 () ->
+      Bool.ite b (t <= v2) (e <= v2)
+
+(* {1 Extensions of Kanon's built-in Bool rules to Int} *)
+
+extend rule Bool.not_ before or_ =
+  | lt: a < b when is_int_sort a && simp0 () -> b <= a
+  | leq: a <= b when is_int_sort a && simp0 () -> b < a
+
+extend rule Bool.eq before ite_ite =
+  | ints: Int x == Int y -> Bool.of_bool (x = y)
+  | plus_same: x == x + y when is_int_sort x && simp1 x -> y == Int 0
+  | plus_plus: x + y == x + z when is_int_sort x && simp1 x -> y == z
+  | plus_lit: x + #a == Int b when is_int_sort x && simp0 () -> x == Int (b - a)
+  | minus_lit: x - #a == Int b when is_int_sort x && simp0 () ->
+      x == Int (b + a)
+  | times_lit:
+      x * #k == Int y
+      when is_int_sort x && (k <> 0 || trigger_safe x) && simp0 () ->
+      if k = 0 then Bool.of_bool (y = 0)
+      else if divides k y then x == Int (tdiv y k)
+      else Bool.v_false
+
+extend fn Bool.sure_neq =
+  | Int x, Int y -> not (x = y)
