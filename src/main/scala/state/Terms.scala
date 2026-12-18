@@ -1287,7 +1287,8 @@ object BuiltinEquals extends CondFlyweightFactory[(Term, Term), BooleanTerm, Bui
         // NOTE: The != case is only justified because permission literals are stored in a normal form
         // such that two literals are semantically equivalent iff they are syntactically equivalent.
         BooleanLiteral(p0.literal == p1.literal)
-      case (e0, e1) if (SolverOpt.simp || SolverOpt.canon) && !SolverOpt.inQuantifier =>
+      case (e0, e1) if ((SolverOpt.simp || SolverOpt.canon) && !SolverOpt.inQuantifier) ||
+                       (SolverOpt.seqAny && e0.sort.isInstanceOf[sorts.Seq]) =>
         KanonGeneratedViperRules.eq(e0, e1, (a, b) => createIfNonExistent((a, b))).asInstanceOf[BooleanTerm]
       case _ => createIfNonExistent(v0)
     }
@@ -1303,6 +1304,16 @@ class CustomEquals private[terms] (val p0: Term, val p1: Term)
 }
 
 object CustomEquals extends CondFlyweightFactory[(Term, Term), BooleanTerm, CustomEquals] {
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): BooleanTerm = {
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny && v0._1.sort.isInstanceOf[sorts.Seq]) {
+      KanonGeneratedViperRules.eq(v0._1, v0._2, (a, b) => createIfNonExistent((a, b))).asInstanceOf[BooleanTerm]
+    } else {
+      createIfNonExistent(v0)
+    }
+  }
+
   override def actualCreate(args: (Term, Term)): CustomEquals = new CustomEquals(args._1, args._2)
 }
 
@@ -1771,6 +1782,18 @@ class SeqRanged private[terms] (val p0: Term, val p1: Term) extends SeqTerm /* w
 }
 
 object SeqRanged extends CondFlyweightTermFactory[(Term, Term), SeqRanged] {
+  import viper.silicon.decider.SolverOpt
+
+  override def apply(v0: (Term, Term)): Term = {
+    utils.assertSort(v0._1, "first operand", sorts.Int)
+    utils.assertSort(v0._2, "second operand", sorts.Int)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_ranged(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
+  }
+
   override def actualCreate(args: (Term, Term)): SeqRanged = new SeqRanged(args._1, args._2)
 }
 
@@ -1806,9 +1829,15 @@ class SeqAppend private[terms] (val p0: Term, val p1: Term)
 }
 
 object SeqAppend extends CondFlyweightTermFactory[(Term, Term), SeqAppend] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term)) = {
     utils.assertSameSorts[sorts.Seq](v0._1, v0._2)
-    createIfNonExistent(v0)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_append(v0._1, v0._2, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): SeqAppend = new SeqAppend(args._1, args._2)
@@ -1823,11 +1852,17 @@ class SeqDrop private[terms] (val p0: Term, val p1: Term)
 }
 
 object SeqDrop extends CondFlyweightTermFactory[(Term, Term), SeqDrop] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term)) = {
     val (t0, t1) = v0
     utils.assertSort(t0, "first operand", "Seq", _.isInstanceOf[sorts.Seq])
     utils.assertSort(t1, "second operand", sorts.Int)
-    createIfNonExistent(v0)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_drop(t0, t1, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): SeqDrop = new SeqDrop(args._1, args._2)
@@ -1843,11 +1878,17 @@ class SeqTake private[terms] (val p0: Term, val p1: Term) extends SeqTerm
 }
 
 object SeqTake extends CondFlyweightTermFactory[(Term, Term), SeqTake] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term)) = {
     val (t0, t1) = v0
     utils.assertSort(t0, "first operand", "Seq", _.isInstanceOf[sorts.Seq])
     utils.assertSort(t1, "second operand", sorts.Int)
-    createIfNonExistent(v0)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_take(t0, t1, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): SeqTake = new SeqTake(args._1, args._2)
@@ -1860,9 +1901,15 @@ class SeqLength private[terms] (val p: Term)
 }
 
 object SeqLength extends CondFlyweightTermFactory [Term, SeqLength] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(t: Term) = {
     utils.assertSort(t, "term", "Seq", _.isInstanceOf[sorts.Seq])
-    createIfNonExistent(t)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_length(t, createIfNonExistent)
+    } else {
+      createIfNonExistent(t)
+    }
   }
 
   override def actualCreate(args: Term): SeqLength = new SeqLength(args)
@@ -1875,11 +1922,17 @@ class SeqAt private[terms] (val p0: Term, val p1: Term) extends Term
 }
 
 object SeqAt extends CondFlyweightTermFactory[(Term, Term), SeqAt] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term)) = {
     val (t0, t1) = v0
     utils.assertSort(t0, "first operand", "Seq", _.isInstanceOf[sorts.Seq])
     utils.assertSort(t1, "second operand", sorts.Int)
-    createIfNonExistent(v0)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_at(t0, t1, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): SeqAt = new SeqAt(args._1, args._2)
@@ -1891,11 +1944,17 @@ class SeqIn private[terms] (val p0: Term, val p1: Term)
 }
 
 object SeqIn extends CondFlyweightTermFactory[(Term, Term), SeqIn] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term)) = {
     val (t0, t1) = v0
     utils.assertSort(t0, "first operand", "Seq", _.isInstanceOf[sorts.Seq])
     utils.assertSort(t1, "second operand", t0.sort.asInstanceOf[sorts.Seq].elementsSort)
-    createIfNonExistent(v0)
+    if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+      KanonGeneratedViperRules.seq_in(t0, t1, (a, b) => createIfNonExistent((a, b)))
+    } else {
+      createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): SeqIn = new SeqIn(args._1, args._2)
@@ -1927,16 +1986,23 @@ class SeqUpdate private[terms] (val t0: Term, val t1: Term, val t2: Term)
 }
 
 object SeqUpdate extends CondFlyweightTermFactory[(Term, Term, Term), SeqUpdate] {
+  import viper.silicon.decider.SolverOpt
+
   override def apply(v0: (Term, Term, Term)) = {
     val (t0, t1, t2) = v0
     utils.assertSort(t0, "first operand", "Seq", _.isInstanceOf[sorts.Seq])
     utils.assertSort(t1, "second operand", sorts.Int)
     utils.assertSort(t2, "third operand", t0.sort.asInstanceOf[sorts.Seq].elementsSort)
 
-    if (Verifier.config.useOldAxiomatization())
-      createIfNonExistent(v0)
-    else
+    if (Verifier.config.useOldAxiomatization()) {
+      if (!SolverOpt.rawTerms && SolverOpt.seqAny) {
+        KanonGeneratedViperRules.seq_update(t0, t1, t2, (a, b, c) => createIfNonExistent((a, b, c)))
+      } else {
+        createIfNonExistent(v0)
+      }
+    } else {
       SeqAppend(SeqTake(t0,t1),SeqAppend(SeqSingleton(t2),SeqDrop(t0,Plus(t1,IntLiteral(1)))))
+    }
   }
 
   override def actualCreate(args: (Term, Term, Term)): SeqUpdate = new SeqUpdate(args._1, args._2, args._3)

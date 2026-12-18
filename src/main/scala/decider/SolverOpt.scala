@@ -19,6 +19,9 @@ object SolverOpt {
   val flyweight: Boolean = envBool("VIPER_OPT_FLYWEIGHT")
   val simp: Boolean = envBool("VIPER_OPT_SIMP")
   val canon: Boolean = envBool("VIPER_OPT_CANON")
+  val seqGuarded: Boolean = envBool("VIPER_OPT_SEQ_GUARDED")
+  val seqUnguarded: Boolean = envBool("VIPER_OPT_SEQ_UNGUARDED")
+  @inline def seqAny: Boolean = seqGuarded || seqUnguarded
   val interval: Boolean = envBool("VIPER_OPT_INTERVAL")
   val eq: Boolean = envBool("VIPER_OPT_EQ")
   val alphaCache: Boolean = envBool("VIPER_OPT_ALPHA_CACHE")
@@ -63,6 +66,7 @@ object SolverOptStats {
 
   val simpRewrites = new AtomicLong(0L)
   val canonSwaps = new AtomicLong(0L)
+  val seqRewrites = new AtomicLong(0L)
 
   @volatile var lastElapsedMs: Long = 0L
   @volatile var lastErrors: Int = -1
@@ -112,11 +116,14 @@ object SolverOptStats {
            |  "verification_errors": $errors,
            |  "simp_rewrites": ${simpRewrites.get()},
            |  "canon_swaps": ${canonSwaps.get()},
+           |  "seq_rewrites": ${seqRewrites.get()},
            |  "flags": {
            |    "raw_terms": ${SolverOpt.rawTerms},
            |    "flyweight": ${SolverOpt.flyweight},
            |    "simp": ${SolverOpt.simp},
            |    "canon": ${SolverOpt.canon},
+           |    "seq_guarded": ${SolverOpt.seqGuarded},
+           |    "seq_unguarded": ${SolverOpt.seqUnguarded},
            |    "interval": ${SolverOpt.interval},
            |    "eq": ${SolverOpt.eq},
            |    "cache": ${SolverOpt.cache},

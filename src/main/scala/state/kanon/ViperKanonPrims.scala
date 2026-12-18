@@ -72,3 +72,12 @@ object KanonVar {
     case _ => None
   }
 }
+
+object KanonEq {
+  def apply(a: Term, b: Term): Term = Equals(a, b)
+  def unapply(t: Term): Option[(Term, Term)] = t match {
+    case BuiltinEquals(a, b) => Some((a, b))
+    case CustomEquals(a, b) => Some((a, b))
+    case _ => None
+  }
+}

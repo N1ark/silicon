@@ -1,0 +1,92 @@
+(* Lean-verified algebraic sequence rules for Viper/Silicon.
+   Guarded by opaque host oracles implementing two modes:
+     - VIPER_OPT_SEQ_GUARDED=1:   !SolverOpt.inQuantifier && trigger-safe drops
+     - VIPER_OPT_SEQ_UNGUARDED=1: fires unconditionally everywhere
+   Because oracles are universally quantified in Kanon's Lean model, a single
+   soundness proof verifies both guarded and unguarded modes simultaneously. *)
+
+(* {1 Host Oracles} *)
+
+oracle seq_on : unit -> bool
+  [@scala "() => SolverOpt.seqUnguarded || (SolverOpt.seqGuarded && !SolverOpt.inQuantifier)"]
+oracle seq_arg_safe : t -> bool
+  [@scala "(t: Term) => SolverOpt.seqUnguarded || !TermOptHelpers.hasTriggerableApp(t)"]
+oracle record_seq : unit -> bool
+  [@scala "() => { SolverOptStats.seqRewrites.incrementAndGet(); true }"]
+
+fn seq0 (_ : unit) : bool = seq_on () && record_seq ()
+fn seq1 (a : t) : bool = seq_on () && seq_arg_safe a && record_seq ()
+
+fn seq2 (a b : t) : bool =
+  seq_on () && seq_arg_safe a && seq_arg_safe b && record_seq ()
+
+fn empty (a : ty) : t = (SeqNil a : TSeq a)
+
+(* {1 Monoid Laws} *)
+
+rule seq_append : SeqAppend (v1, v2) =
+  | empty_l: SeqNil _, s when seq0 () -> s
+  | empty_r: s, SeqNil _ when seq0 () -> s
+
+(* {1 Length Laws} *)
+
+rule seq_length : SeqLength v =
+  | empty: SeqNil _ when seq0 () -> Int 0
+  | unit: SeqSingleton x when seq1 x -> Int 1
+  | append: SeqAppend (s1, s2) when seq0 () -> seq_length s1 + seq_length s2
+  | update: SeqUpdate (s, i, e) when seq2 i e -> seq_length s
+  | ranged_lits: SeqRanged (Int a, Int b) when seq0 () ->
+      if a < b then Int (b - a) else Int 0
+
+(* {1 Indexing Laws} *)
+
+rule seq_at : SeqAt (v1, v2) =
+  | unit_zero: SeqSingleton x, Int 0 when seq0 () -> x
+  | append_unit_zero: SeqAppend (SeqSingleton x, s2), Int 0 when seq1 s2 -> x
+  | update_same: SeqUpdate (s, i, e), j when i = j && seq2 s i -> e
+  | ranged_lits: SeqRanged (Int a, Int b), Int k
+      when 0 <= k && k < b - a && seq0 () ->
+      Int (a + k)
+
+(* {1 Take / Drop Laws} *)
+
+rule seq_take : SeqTake (v1, v2) =
+  | empty: (SeqNil _ as e), n when seq1 n -> e
+  | nonpos: s, Int n when n <= 0 && seq1 s -> (
+      match type_of s with TSeq a -> empty a | _ -> s)
+  | unit_pos: SeqSingleton x, Int n when 1 <= n && seq0 () -> SeqSingleton x
+
+rule seq_drop : SeqDrop (v1, v2) =
+  | empty: (SeqNil _ as e), n when seq1 n -> e
+  | nonpos: s, Int n when n <= 0 && seq0 () -> s
+  | unit_pos: SeqSingleton x, Int n when 1 <= n && seq1 x -> empty (type_of x)
+
+(* {1 Membership Laws} *)
+
+rule seq_in : SeqIn (v1, v2) =
+  | empty: SeqNil _, x when seq1 x -> Bool.v_false
+  | unit: SeqSingleton x, y when seq0 () -> x == y
+  | append: SeqAppend (s1, s2), x when seq0 () -> seq_in s1 x || seq_in s2 x
+  | ranged: SeqRanged (lo, hi), x when seq0 () -> lo <= x && x < hi
+
+(* {1 Update Laws} *)
+
+rule seq_update : SeqUpdate (v1, v2, v3) =
+  | unit_zero: SeqSingleton x, Int 0, e when seq1 x -> SeqSingleton e
+
+(* {1 Range Laws} *)
+
+rule seq_ranged : SeqRanged (v1, v2) =
+  | empty_lits: Int a, Int b when b <= a && seq0 () -> empty TInt
+  | same: a, a when seq1 a -> empty TInt
+  | unit_lits: Int a, Int b when b = a + 1 && seq0 () -> SeqSingleton (Int a)
+
+(* {1 Equality & Disequality Extensions} *)
+
+extend rule Bool.eq before ite_ite =
+  | seq_nil_unit: SeqNil _ == SeqSingleton x when seq1 x -> Bool.v_false
+  | seq_unit_unit: SeqSingleton x == SeqSingleton y when seq0 () -> x == y
+
+extend fn Bool.sure_neq =
+  | SeqNil _, SeqSingleton _ -> true
+  | SeqSingleton _, SeqNil _ -> true

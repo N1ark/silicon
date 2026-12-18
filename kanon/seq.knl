@@ -1,0 +1,20 @@
+(* Mathematical sequences matching Viper/Silicon's Seq terms and sequences.vpr
+   axiomatization, proved sound in Lean 4 over List Val semantics. *)
+
+[@@@lean_root "ViperSeq"]
+
+use builtin "bool"
+use "int"
+
+sort TSeq of ty
+
+node SeqNil of ty (e) : TSeq a [@lean_inv "seq_nil_wt"]
+node SeqSingleton : a -> TSeq a
+node SeqAppend : TSeq a -> TSeq a -> TSeq a
+node SeqLength : TSeq a -> TInt
+node SeqAt : TSeq a -> TInt -> a
+node SeqTake : TSeq a -> TInt -> TSeq a
+node SeqDrop : TSeq a -> TInt -> TSeq a
+node SeqIn : TSeq a -> a -> TBool
+node SeqUpdate : TSeq a -> TInt -> a -> TSeq a
+node SeqRanged : TInt -> TInt -> TSeq TInt

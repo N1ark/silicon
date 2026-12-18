@@ -215,7 +215,7 @@ trait ExpressionTranslator {
       case ast.SeqUpdate(e0, e1, e2) => SeqUpdate(f(e0), f(e1), f(e2))
 
       case ast.ExplicitSeq(es) =>
-        es.tail.foldLeft[SeqTerm](SeqSingleton(f(es.head)))((tSeq, e) =>
+        es.tail.foldLeft[Term](SeqSingleton(f(es.head)))((tSeq, e) =>
           SeqAppend(tSeq, SeqSingleton(f(e))))
 
       /* Sets and multisets */

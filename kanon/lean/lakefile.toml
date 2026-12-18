@@ -1,0 +1,32 @@
+name = "viper_kanon"
+defaultTargets = ["ViperSeq"]
+
+# Kanon's Lean library, local offline path.
+[[require]]
+name = "kanon"
+path = "../../../kanon/lean"
+
+[[lean_lib]]
+name = "ViperInt"
+globs = [
+  "ViperInt.Sem",
+  "Generated.ViperInt.Node",
+  "Generated.ViperInt.Lang",
+  "Generated.ViperInt.Model",
+  "Generated.ViperInt.Lift",
+  "Generated.ViperInt.Statements.Comm",
+  "Generated.ViperInt.Soundness.Comm",
+]
+
+[[lean_lib]]
+name = "ViperSeq"
+globs = [
+  "ViperSeq.+",
+  "Generated.ViperSeq.Node",
+  "Generated.ViperSeq.Lang",
+  "Generated.ViperSeq.Model",
+  "Generated.ViperSeq.Lift",
+  "Generated.ViperSeq.Statements.+",
+  "Generated.ViperSeq.Soundness.+",
+  "Generated.ViperSeq.Soundness",
+]

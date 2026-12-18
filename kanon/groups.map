@@ -52,6 +52,8 @@ Bool.eq.plus_plus = SIMP_CMP
 Bool.eq.plus_lit = SIMP_CMP
 Bool.eq.minus_lit = SIMP_CMP
 Bool.eq.times_lit = SIMP_CMP
+Bool.eq.seq_nil_unit = SIMP_SEQ
+Bool.eq.seq_unit_unit = SIMP_SEQ
 Bool.eq.nots = SIMP_BOOL
 Bool.eq.true_ = NON_HOST_SAFE
 Bool.eq.false_ = NON_HOST_SAFE
@@ -144,3 +146,13 @@ Viper_ext.iff.true_ = STOCK
 Viper_ext.iff.same = STOCK
 Viper_ext.iff.false_ = SIMP_BOOL
 Viper_ext.iff.self_not = SIMP_BOOL
+
+# Seq (Lean-verified algebraic rules)
+Seq.seq_append.* = SIMP_SEQ
+Seq.seq_length.* = SIMP_SEQ
+Seq.seq_at.* = SIMP_SEQ
+Seq.seq_take.* = SIMP_SEQ
+Seq.seq_drop.* = SIMP_SEQ
+Seq.seq_in.* = SIMP_SEQ
+Seq.seq_update.* = SIMP_SEQ
+Seq.seq_ranged.* = SIMP_SEQ

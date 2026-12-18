@@ -13,7 +13,7 @@
 [@@@scala_tag_le "ViperKanonPrims.canonTagLe"]
 [@@@scala_prims "ViperKanonPrims"]
 [@@@scala_constr "Bool" "BooleanLiteral" "True" "False"]
-[@@@scala_constr "Eq" "BuiltinEquals"]
+[@@@scala_constr "Eq" "KanonEq"]
 [@@@scala_constr "Int" "IntLiteral"]
 [@@@scala_constr "Lt" "Less"]
 [@@@scala_constr "Leq" "AtMost"]
@@ -24,10 +24,12 @@
 [@@@scala_constr "TInt" "sorts.Int"]
 [@@@scala_constr "TBool" "sorts.Bool"]
 [@@@scala_constr "TPerm" "sorts.Perm"]
+[@@@scala_constr "TSeq" "sorts.Seq"]
 
 use builtin "bool"
 use "int"
 use "viper_ext"
+use "seq"
 
 type var [@ocaml "string"] [@scala "String"] [@lean "String"]
 
