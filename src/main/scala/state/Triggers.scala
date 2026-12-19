@@ -50,7 +50,7 @@ class TriggerGenerator
                              qid: String,
                              isGlobal: Boolean,
                              axiomRewriter: AxiomRewriter)
-                            : Quantification = {
+                            : Quantification = viper.silicon.decider.SolverOpt.withQuantifierScope {
 
     setCustomIsForbiddenInTrigger(advancedIsForbiddenInTrigger)
 
@@ -72,7 +72,7 @@ class TriggerGenerator
                              isGlobal: Boolean,
                              axiomRewriter: AxiomRewriter)
                             (implicit dummyImplicit: DummyImplicit)
-                            : Quantification = {
+                            : Quantification = viper.silicon.decider.SolverOpt.withQuantifierScope {
 
     val quantification = Quantification(quantifier, qvars, body, triggers, qid, isGlobal)
     val finalQuantification = axiomRewriter.rewrite(quantification).getOrElse(quantification)

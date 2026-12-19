@@ -355,14 +355,18 @@ object evaluator extends EvaluationRules {
           Q(s1, t, e0New.map(e0p => ast.Mul(e0p, e1New.get)(e.pos, e.info, e.errT)), v1))
 
       case ast.Div(e0, e1) =>
-        evalBinOp(s, e0, e1, Div, pve, v, analysisInfos)((s1, tDiv, e0New, e1New, v1) =>
-          failIfDivByZero(s1, tDiv, e1, e1New, tDiv.p1, 0, pve, v1, analysisInfos)((s2, t, v2)
-            => Q(s2, t, e0New.map(e0p => ast.Div(e0p, e1New.get)(e.pos, e.info, e.errT)), v2)))
+        evalBinOp(s, e0, e1, Div, pve, v, analysisInfos)((s1, tDiv, e0New, e1New, v1) => {
+          val denom = tDiv match { case d: Div => d.p1; case _ => terms.predef.One }
+          failIfDivByZero(s1, tDiv, e1, e1New, denom, 0, pve, v1, analysisInfos)((s2, t, v2)
+            => Q(s2, t, e0New.map(e0p => ast.Div(e0p, e1New.get)(e.pos, e.info, e.errT)), v2))
+        })
 
       case ast.Mod(e0, e1) =>
-        evalBinOp(s, e0, e1, Mod, pve, v, analysisInfos)((s1, tMod, e0New, e1New, v1) =>
-          failIfDivByZero(s1, tMod, e1, e1New, tMod.p1, 0, pve, v1, analysisInfos)((s2, t, v2)
-          => Q(s2, t, e0New.map(e0p => ast.Mod(e0p, e1New.get)(e.pos, e.info, e.errT)), v2)))
+        evalBinOp(s, e0, e1, Mod, pve, v, analysisInfos)((s1, tMod, e0New, e1New, v1) => {
+          val denom = tMod match { case m: Mod => m.p1; case _ => terms.predef.One }
+          failIfDivByZero(s1, tMod, e1, e1New, denom, 0, pve, v1, analysisInfos)((s2, t, v2)
+          => Q(s2, t, e0New.map(e0p => ast.Mod(e0p, e1New.get)(e.pos, e.info, e.errT)), v2))
+        })
 
       case ast.LeCmp(e0, e1) =>
         evalBinOp(s, e0, e1, AtMost, pve, v, analysisInfos)((s1, t, e0New, e1New, v1) =>
@@ -1133,6 +1137,7 @@ object evaluator extends EvaluationRules {
                     recordPossibleTriggers = true,
                     possibleTriggers = Map.empty) // TODO: Why reset possibleTriggers if they are merged with s.possibleTriggers later anyway?
     type R = (State, Seq[Term], Option[Seq[ast.Exp]], Option[(Seq[Term], Option[Seq[ast.Exp]], Seq[Trigger], (Seq[Term], Seq[Quantification]), Option[(InsertionOrderedSet[AnyDebugNode], InsertionOrderedSet[AnyDebugNode])], Map[ast.Exp, Term])])
+    viper.silicon.decider.SolverOpt.withQuantifierScope {
     executionFlowController.locallyWithResult[R](s1, v)((s2, v1, QB) => {
        val preMark = v1.decider.setPathConditionMark()
       evals(s2, es1, _ => pve, v1, analysisInfos)((s3, ts1, es1New, v2) => {
@@ -1166,6 +1171,7 @@ object evaluator extends EvaluationRules {
       case (s2, ts1, es1New1, None) =>
         val s3 = s.preserveAfterLocalEvaluation(s2).copy(possibleTriggers = s.possibleTriggers)
         Q(s3, tVars, Option.when(debugOn)(varPairs map (e => ast.LocalVarDecl(e._2.get.name, e._2.get.typ)(e._2.get.pos, e._2.get.info, e._2.get.errT))), ts1, es1New1, None, v)
+    }
     }
   }
 

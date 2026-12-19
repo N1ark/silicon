@@ -252,6 +252,9 @@ class Silicon(val reporter: Reporter, private var debugInfo: Seq[(String, Any)] 
       .collect{ case f: Failure => f } /* Ignore successes */
       .sortBy(failureSortingCriterion)
 
+    viper.silicon.decider.SolverOptStats.lastElapsedMs = elapsedMillis
+    viper.silicon.decider.SolverOptStats.lastErrors = failures.length
+
 //    if (config.showStatistics.isDefined) {
 //      val proverStats = verifier.decider.statistics()
 //
@@ -429,6 +432,14 @@ class SiliconRunnerInstance extends SiliconFrontend(StdIOReporter()) {
         reporter report ExceptionReport(error)
         logger error (reporting.noClassDefFoundErrorMessage, error)
     } finally {
+        val errCount =
+          if (viper.silicon.decider.SolverOptStats.lastErrors >= 0) viper.silicon.decider.SolverOptStats.lastErrors
+          else if (state >= DefaultStates.Verification && result == SilSuccess) 0
+          else result match {
+            case SilFailure(errs) => errs.length
+            case _ => -1
+          }
+        viper.silicon.decider.SolverOptStats.dumpIfRequested(viper.silicon.decider.SolverOptStats.lastElapsedMs, errCount)
         siliconInstance.stop()
         /* TODO: This currently seems necessary to make sure that Z3 is terminated
          *       if Silicon is supposed to terminate prematurely because of a

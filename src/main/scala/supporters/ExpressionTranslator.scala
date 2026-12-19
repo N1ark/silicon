@@ -95,13 +95,15 @@ trait ExpressionTranslator {
         val vars = eQuant.variables map (_.localVar)
 
         /** IMPORTANT: Keep in sync with [[viper.silicon.rules.evaluator.evalTrigger]] */
-        val translatedTriggers = eTriggers map (triggerSet => Trigger(triggerSet.exps map (trigger =>
-          f(trigger) match {
-            case app @ App(fun: HeapDepFun, _) =>
-              app.copy(applicable = functionSupporter.limitedVersion(fun))
-            case other => other
-          }
-        )))
+        val translatedTriggers = viper.silicon.decider.SolverOpt.withQuantifierScope {
+          eTriggers map (triggerSet => Trigger(triggerSet.exps map (trigger =>
+            f(trigger) match {
+              case app @ App(fun: HeapDepFun, _) =>
+                app.copy(applicable = functionSupporter.limitedVersion(fun))
+              case other => other
+            }
+          )))
+        }
         val weight = sourceQuant.info.getUniqueInfo[WeightedQuantifier] match {
           case Some(w) =>
             if (w.weight >= 0) {
@@ -125,7 +127,7 @@ trait ExpressionTranslator {
 
         Quantification(qantOp,
                        vars map (v => Var(Identifier(v.name), toSort(v.typ), false)),
-                       f(body),
+                       viper.silicon.decider.SolverOpt.withQuantifierScope { f(body) },
                        translatedTriggers,
                        "",
                        false,

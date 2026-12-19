@@ -59,4 +59,7 @@ class Cvc5ProverStdIO(uniqueId: String,
   }
 
   override def emitSettings(contents: Iterable[String]): Unit = emit(contents)
+
+  override protected def softConstraintCheckCmd(guardApp: viper.silicon.state.terms.Term): String =
+    s"(check-sat-assuming ($guardApp))"
 }

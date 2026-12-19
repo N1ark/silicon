@@ -10,6 +10,7 @@ import java.io._
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import com.typesafe.scalalogging.LazyLogging
+import viper.silicon.common.collections.immutable.InsertionOrderedSet
 import viper.silicon.common.config.Version
 import viper.silicon.interfaces.decider._
 import viper.silicon.reporting.{ExternalToolError, ProverInteractionFailed}
@@ -138,9 +139,67 @@ abstract class ProverStdIO(uniqueId: String,
     builder.start()
   }
 
+  private var _axiomEpoch: Long = 0L
+  override def axiomEpoch: Long = _axiomEpoch
+
+  protected var _lastCheckResult: Result = Unknown
+  override def lastCheckResult: Result = _lastCheckResult
+
+  protected var _lastCheckTimedOut: Boolean = false
+  override def lastCheckTimedOut: Boolean = _lastCheckTimedOut
+
+  private var _onSatCallback: () => Unit = null
+  override def setOnSatCallback(cb: () => Unit): Unit = { _onSatCallback = cb }
+
+  private var _onAxiomListener: Term => Unit = null
+  override def setOnAxiomListener(cb: Term => Unit): Unit = { _onAxiomListener = cb }
+
+  override def getValuesRaw(smtTerms: Seq[String]): Option[String] = {
+    if (smtTerms.isEmpty) return None
+    val t0 = System.nanoTime()
+    try {
+      val cmd = smtTerms.mkString("(get-value (", " ", "))")
+      writeLine(cmd)
+      writeLine("(echo \"__VIPER_GV_END__\")")
+      val sb = new java.lang.StringBuilder(256)
+      var isError = false
+      var linesRead = 0
+      var done = false
+      while (!done && linesRead < 1024) {
+        val line = readLineFromInput()
+        linesRead += 1
+        val tr = line.trim
+        if (tr == "__VIPER_GV_END__" || tr == "\"__VIPER_GV_END__\"") {
+          done = true
+        } else {
+          if (tr.startsWith("(error") || tr.startsWith("unsupported") || tr.startsWith("Could not evaluate")) {
+            isError = true
+          } else {
+            sb.append(line).append(' ')
+          }
+        }
+      }
+      SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
+      if (!isError && done && sb.length() > 0) Some(sb.toString) else None
+    } catch {
+      case _: Throwable =>
+        SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
+        None
+    }
+  }
+
+  override def assumeAxioms(terms: InsertionOrderedSet[Term], description: String): Unit = {
+    _axiomEpoch += 1L
+    if (_onAxiomListener != null) terms.foreach(_onAxiomListener)
+    super.assumeAxioms(terms, description)
+  }
+
   def reset(): Unit = {
+    _axiomEpoch += 1L
+    val t0 = System.nanoTime()
     stop()
     start()
+    SolverOptStats.proverResetNs.addAndGet(System.nanoTime() - t0)
   }
 
   /* The statement input.close() does not always terminate (e.g. if there is data left to be read).
@@ -184,26 +243,35 @@ abstract class ProverStdIO(uniqueId: String,
   }
 
   def push(n: Int = 1, timeout: Option[Int] = None): Unit = {
+    val t0 = System.nanoTime()
     setTimeout(timeout)
     pushPopScopeDepth += n
     val cmd = (if (n == 1) "(push)" else "(push " + n + ")") + " ; " + pushPopScopeDepth
     writeLine(cmd)
     readSuccess()
+    SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
   }
 
   def pop(n: Int = 1): Unit = {
+    val t0 = System.nanoTime()
     val cmd = (if (n == 1) "(pop)" else "(pop " + n + ")") + " ; " + pushPopScopeDepth
     pushPopScopeDepth -= n
     writeLine(cmd)
     readSuccess()
+    SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
   }
 
   def emit(content: String): Unit = {
+    val t0 = System.nanoTime()
+    if (content.contains("(assert")) {
+      _axiomEpoch += 1L
+    }
     if (debugMode) {
       allEmits :+= content
     }
     writeLine(content)
     readSuccess()
+    SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
   }
 
   def getAllEmits() : Seq[String] = allEmits
@@ -220,19 +288,7 @@ abstract class ProverStdIO(uniqueId: String,
 //  private val quantificationLogger = bookkeeper.logfiles("quantification-problems")
 
   def assume(term: Term): Unit = {
-//    /* Detect certain simple problems with quantifiers.
-//     * Note that the current checks don't take in account whether or not a
-//     * quantification occurs in positive or negative position.
-//     */
-//    term.deepCollect{case q: Quantification => q}.foreach(q => {
-//      val problems = QuantifierSupporter.detectQuantificationProblems(q)
-//
-//      if (problems.nonEmpty) {
-//        quantificationLogger.println(s"\n\n${q.toString(true)}")
-//        quantificationLogger.println("Problems:")
-//        problems.foreach(p => quantificationLogger.println(s"  $p"))
-//      }
-//    })
+    if (pushPopScopeDepth == 0 && _onAxiomListener != null) _onAxiomListener(term)
     assumeInternal(termConverter.convert(term), None)
   }
 
@@ -249,12 +305,14 @@ abstract class ProverStdIO(uniqueId: String,
   }
 
   private def writeAssert(term: String, name: Option[String]): Unit = {
+    val t0 = System.nanoTime()
     name match {
       case Some(n) => writeLine("(assert (! " + term + " :named " + n + "))")
       case None => writeLine("(assert " + term + ")")
     }
 
     readSuccess()
+    SolverOptStats.proverIoNs.addAndGet(System.nanoTime() - t0)
   }
 
   def assert(goal: Term, timeout: Option[Int] = None): Boolean =
@@ -280,12 +338,19 @@ abstract class ProverStdIO(uniqueId: String,
 
     writeAssert("(not " + goal + ")", label.orElse(Option.when(Verifier.config.enableUnsatCores())(nextProverLabel())))
 
+    val startNs = System.nanoTime()
     val startTime = System.currentTimeMillis()
     writeLine("(check-sat)")
     val result = readUnsat()
     val endTime = System.currentTimeMillis()
+    val elapsedMs = endTime - startTime
+    _lastCheckTimedOut = _lastCheckResult == Unknown && timeout.exists(tMs => tMs > 0 && elapsedMs >= math.max(1, tMs / 2))
+    SolverOptStats.recordSmtAssert(System.nanoTime() - startNs)
 
     if (!result) {
+      if ((_lastCheckResult == Sat || (_lastCheckResult == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
+        _onSatCallback()
+      }
       retrieveAndSaveModel()
       retrieveReasonUnknown()
     } else {
@@ -294,7 +359,7 @@ abstract class ProverStdIO(uniqueId: String,
 
     pop()
 
-    (result, endTime - startTime)
+    (result, elapsedMs)
   }
 
   /**
@@ -317,8 +382,10 @@ abstract class ProverStdIO(uniqueId: String,
   def saturate(timeout: Int, comment: String): Unit = {
     this.comment(s"State saturation: $comment")
     setTimeout(Some(timeout))
+    val startNs = System.nanoTime()
     writeLine("(check-sat)")
     readLine()
+    SolverOptStats.recordSmtSaturate(System.nanoTime() - startNs)
   }
 
   protected def retrieveAndSaveModel(): Unit = {
@@ -351,6 +418,8 @@ abstract class ProverStdIO(uniqueId: String,
     lastModel != null && !lastModel.contains("model is not available")
   }
 
+  protected def softConstraintCheckCmd(guardApp: Term): String = s"(check-sat $guardApp)"
+
   protected def assertUsingSoftConstraints(goal: String, timeout: Option[Int]): (Boolean, Long) = {
     setTimeout(timeout)
 
@@ -360,10 +429,12 @@ abstract class ProverStdIO(uniqueId: String,
     writeLine(s"(assert (=> $guardApp (not $goal)))")
     readSuccess()
 
+    val startNs = System.nanoTime()
     val startTime = System.currentTimeMillis()
-    writeLine(s"(check-sat $guardApp)")
+    writeLine(softConstraintCheckCmd(guardApp))
     val result = readUnsat()
     val endTime = System.currentTimeMillis()
+    SolverOptStats.recordSmtAssert(System.nanoTime() - startNs)
 
     if (!result) {
       retrieveAndSaveModel()
@@ -375,12 +446,21 @@ abstract class ProverStdIO(uniqueId: String,
   def check(timeout: Option[Int] = None): Result = {
     setTimeout(timeout)
 
+    val startNs = System.nanoTime()
+    val startTime = System.currentTimeMillis()
     writeLine("(check-sat)")
 
     val result = readLine() match {
-      case "sat" => Sat
-      case "unsat" => Unsat
-      case "unknown" => Unknown
+      case "sat" => _lastCheckResult = Sat; SolverOptStats.smtSatCalls.incrementAndGet(); Sat
+      case "unsat" => _lastCheckResult = Unsat; Unsat
+      case "unknown" => _lastCheckResult = Unknown; SolverOptStats.smtUnknownCalls.incrementAndGet(); Unknown
+    }
+    val elapsedMs = System.currentTimeMillis() - startTime
+    _lastCheckTimedOut = result == Unknown && timeout.exists(tMs => tMs > 0 && elapsedMs >= math.max(1, tMs / 2))
+    SolverOptStats.recordSmtSmoke(System.nanoTime() - startNs)
+
+    if ((result == Sat || (result == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
+      _onSatCallback()
     }
 
     if (result == Unsat)
@@ -462,9 +542,9 @@ abstract class ProverStdIO(uniqueId: String,
   }
 
   protected def readUnsat(): Boolean = readLine() match {
-    case "unsat" => true
-    case "sat" => false
-    case "unknown" => false
+    case "unsat" => _lastCheckResult = Unsat; true
+    case "sat" => _lastCheckResult = Sat; SolverOptStats.smtSatCalls.incrementAndGet(); false
+    case "unknown" => _lastCheckResult = Unknown; SolverOptStats.smtUnknownCalls.incrementAndGet(); false
 
     case result =>
       throw ProverInteractionFailed(uniqueId, s"Unexpected output of prover while trying to refute an assertion: $result")

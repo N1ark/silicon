@@ -188,6 +188,13 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
     private var _proverResetOptions: Map[String, String] = Map.empty
     private val _debuggerAssumedTerms: mutable.Set[Term] = mutable.Set.empty
 
+    private val _intervalDomain = new IntervalDomain()
+    private val _equalityDomain = new EqualityDomain()
+    private val _permDomain = new PermDomain()
+    private val _groundCoi = new GroundCoiEngine()
+    private val _cexCache = new CexModelCache()
+    private val _queryCache = new QueryCache()
+
     def functionDecls: Set[FunctionDecl] = _declaredFreshFunctions
     def macroDecls: Vector[MacroDecl] = _declaredFreshMacros
 
@@ -205,14 +212,34 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
     def setPcs(other: PathConditionStack) = {
       /* [BRANCH-PARALLELISATION] */
       pathConditions = other
+      if (SolverOpt.interval) _intervalDomain.reset()
+      if (SolverOpt.eq) _equalityDomain.reset()
+      if (SolverOpt.perm) _permDomain.reset()
+      if (SolverOpt.groundCoi) _groundCoi.reset()
+      if (SolverOpt.cex) _cexCache.reset()
+      if (SolverOpt.cache) _queryCache.reset()
       while (prover.pushPopScopeDepth > 1){
         prover.pop()
       }
       // TODO: Change interface to make the cast unnecessary?
       val layeredStack = other.asInstanceOf[LayeredPathConditionStack]
       layeredStack.layers.reverse.foreach(l => {
-        l.assumptions foreach prover.assume
+        l.assumptions foreach { t =>
+          prover.assume(t)
+          if (SolverOpt.interval) _intervalDomain.assume(t)
+          if (SolverOpt.eq) _equalityDomain.assume(t)
+          if (SolverOpt.perm) _permDomain.assume(t)
+          if (SolverOpt.groundCoi) _groundCoi.addAssumption(t)
+          if (SolverOpt.cex) _cexCache.onAssume(t)
+          if (SolverOpt.cache) _queryCache.addAssumption(t)
+        }
         prover.push(timeout = Verifier.config.pushTimeout.toOption)
+        if (SolverOpt.interval) _intervalDomain.pushScope()
+        if (SolverOpt.eq) _equalityDomain.pushScope()
+        if (SolverOpt.perm) _permDomain.pushScope()
+        if (SolverOpt.groundCoi) _groundCoi.pushScope()
+        if (SolverOpt.cex) _cexCache.pushScope()
+        if (SolverOpt.cache) _queryCache.pushScope()
       })
     }
 
@@ -267,15 +294,44 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
 
     def start(): Unit = {
       pathConditions = new LayeredPathConditionStack()
+      _intervalDomain.reset()
+      _equalityDomain.reset()
+      _permDomain.reset()
+      _groundCoi.reset()
+      _cexCache.reset()
+      _queryCache.reset()
       _declaredFreshFunctions = if (Verifier.config.parallelizeBranches()) HashSet.empty else InsertionOrderedSet.empty /* [BRANCH-PARALLELISATION] */
       _declaredFreshMacros = Vector.empty
       _declaredFreshMacroNames = HashSet.empty
       createProver(Verifier.config.prover(), Verifier.config.proverArgs)
+      wireSolverOptHooks()
+    }
+
+    private def wireSolverOptHooks(): Unit = {
+      if (SolverOpt.perm && _prover != null) {
+        _prover.setOnAxiomListener(_permDomain.learnGlobalAxiom)
+        _permDomain.setConditionOracle(
+          entailsFn = c =>
+            isKnownToBeTrue(c) ||
+            (SolverOpt.interval && _intervalDomain.entails(c)) ||
+            (SolverOpt.eq && _equalityDomain.entails(c, pcs.assumptions)),
+          contradictsFn = c =>
+            (SolverOpt.interval && _intervalDomain.contradicts(c)) ||
+            (SolverOpt.eq && _equalityDomain.contradicts(c))
+        )
+      }
     }
 
     def reset(): Unit = {
       _prover.reset()
       pathConditions = new LayeredPathConditionStack()
+      _intervalDomain.reset()
+      _equalityDomain.reset()
+      _permDomain.reset()
+      _groundCoi.reset()
+      _cexCache.reset()
+      _queryCache.reset()
+      wireSolverOptHooks()
       _declaredFreshFunctions = if (Verifier.config.parallelizeBranches()) HashSet.empty else InsertionOrderedSet.empty /* [BRANCH-PARALLELISATION] */
       _declaredFreshMacros = Vector.empty
       _declaredFreshMacroNames = HashSet.empty
@@ -292,6 +348,12 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       //val commentRecord = new CommentRecord("push", null, null)
       //val sepIdentifier = symbExLog.openScope(commentRecord)
       pathConditions.pushScope()
+      if (SolverOpt.interval) _intervalDomain.pushScope()
+      if (SolverOpt.eq) _equalityDomain.pushScope()
+      if (SolverOpt.perm) _permDomain.pushScope()
+      if (SolverOpt.groundCoi) _groundCoi.pushScope()
+      if (SolverOpt.cex) _cexCache.pushScope()
+      if (SolverOpt.cache) _queryCache.pushScope()
       _prover.push(timeout = Verifier.config.pushTimeout.toOption)
       //symbExLog.closeScope(sepIdentifier)
     }
@@ -301,6 +363,12 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       //val sepIdentifier = symbExLog.openScope(commentRecord)
       _prover.pop()
       pathConditions.popScope()
+      if (SolverOpt.interval) _intervalDomain.popScope()
+      if (SolverOpt.eq) _equalityDomain.popScope()
+      if (SolverOpt.perm) _permDomain.popScope()
+      if (SolverOpt.groundCoi) _groundCoi.popScope()
+      if (SolverOpt.cex) _cexCache.popScope()
+      if (SolverOpt.cache) _queryCache.popScope()
       //symbExLog.closeScope(sepIdentifier)
     }
 
@@ -458,6 +526,13 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
           terms foreach (t => pathConditions.add(t, nodeIds(t)))
         }
 
+        if (SolverOpt.interval) terms foreach _intervalDomain.assume
+        if (SolverOpt.eq) terms foreach _equalityDomain.assume
+        if (SolverOpt.perm) terms foreach _permDomain.assume
+        if (SolverOpt.groundCoi) terms foreach _groundCoi.addAssumption
+        if (SolverOpt.cex) terms foreach _cexCache.onAssume
+        if (SolverOpt.cache) terms foreach _queryCache.addAssumption
+
         /* Add terms to the prover's assumptions */
         terms foreach proverAssume
 
@@ -471,8 +546,41 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
     }
 
     protected def checkSmokeInternal(isAssert: Boolean): Boolean = {
+      SolverOptStats.smokeChecks.incrementAndGet()
+      if ((SolverOpt.interval && _intervalDomain.isContradictory) ||
+          (SolverOpt.perm && _permDomain.isContradictory) ||
+          (SolverOpt.eq && _equalityDomain.isContradictory)) {
+        SolverOptStats.analysisHits.incrementAndGet()
+        if (SolverOpt.interval && _intervalDomain.isContradictory) SolverOptStats.intervalHits.incrementAndGet()
+        else if (SolverOpt.perm && _permDomain.isContradictory) SolverOptStats.permHits.incrementAndGet()
+        else SolverOptStats.eqHits.incrementAndGet()
+        pcs.markPathInfeasible(true)
+        return true
+      }
+      if (SolverOpt.cex && _cexCache.isKnownSat(_prover.axiomEpoch, forCheck = !isAssert)) {
+        SolverOptStats.cexHits.incrementAndGet()
+        return false
+      }
       val timeout = if (isAssert) Verifier.config.assertTimeout.toOption else Verifier.config.checkTimeout.toOption
-      val result = prover.check(timeout) == Unsat
+      val t0 = if (SolverOpt.profileQueries) System.nanoTime() else 0L
+      val ep = _prover.axiomEpoch
+      var capturedModel: Option[GroundModel] = None
+      if (SolverOpt.cex && !isAssert && _cexCache.shouldFetchModel(ep)) {
+        _prover.setOnSatCallback { () =>
+          val cands = _cexCache.collectCandidateVars(False, pcs.assumptions)
+          val smtNames = cands.map(termConverter.convert)
+          capturedModel = _prover.getValuesRaw(smtNames).flatMap(_cexCache.parseGetValueReply(cands, _))
+        }
+      }
+      val result = try {
+        prover.check(timeout) == Unsat
+      } finally {
+        if (SolverOpt.cex) _prover.setOnSatCallback(null)
+      }
+      if (SolverOpt.cex && !result && (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
+        _cexCache.recordNonUnsat(ep, _prover.lastCheckResult == Sat, capturedModel)
+      }
+      if (SolverOpt.profileQueries) QueryProfiler.recordSmoke(result, System.nanoTime() - t0)
       if(result) pcs.markPathInfeasible(true)
       result
     }
@@ -517,18 +625,192 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       Q(success)
     }
 
+    private def cheapDomainsEntail(t: Term): Boolean = {
+      if (isKnownToBeTrue(t)) return true
+      if (SolverOpt.perm && _permDomain.entails(t)) return true
+      if (SolverOpt.interval && _intervalDomain.entails(t)) return true
+      if (SolverOpt.eq && _equalityDomain.entails(t, pcs.assumptions)) return true
+      false
+    }
+
+    private def cheapDomainsContradict(t: Term): Boolean = {
+      if (SolverOpt.perm && _permDomain.contradicts(t)) return true
+      if (SolverOpt.interval && _intervalDomain.contradicts(t)) return true
+      if (SolverOpt.eq && _equalityDomain.contradicts(t)) return true
+      false
+    }
+
+    private def groundCoiEntails(goal: Term): Boolean = {
+      // 1. Cross-domain equality normalization -> Interval / Perm / KnownTrue
+      if (SolverOpt.eq) {
+        val norm = _equalityDomain.normalizeTerm(goal)
+        if (!norm.eq(goal) && (isKnownToBeTrue(norm) ||
+            (SolverOpt.perm && _permDomain.entails(norm)) ||
+            (SolverOpt.interval && _intervalDomain.entails(norm)))) {
+          return true
+        }
+      }
+      // 2. Scoped ground Modus Ponens
+      if (_groundCoi.entailsByModusPonens(goal, cheapDomainsEntail)) return true
+      // 3. O(1) local hypothetical discharge for ground Implies(a, b) / Or(a, b)
+      _groundCoi.tryHypotheticalDischarge(
+        goal,
+        pushLocal = () => {
+          if (SolverOpt.interval) _intervalDomain.pushScope()
+          if (SolverOpt.perm) _permDomain.pushScope()
+          if (SolverOpt.eq) _equalityDomain.pushScope()
+        },
+        popLocal = () => {
+          if (SolverOpt.interval) _intervalDomain.popScope()
+          if (SolverOpt.perm) _permDomain.popScope()
+          if (SolverOpt.eq) _equalityDomain.popScope()
+        },
+        assumeLocal = (a: Term) => {
+          if (SolverOpt.interval) _intervalDomain.assume(a)
+          if (SolverOpt.perm) _permDomain.assume(a)
+          if (SolverOpt.eq) _equalityDomain.assume(a)
+        },
+        isLocalContradictory = () =>
+          (SolverOpt.interval && _intervalDomain.isContradictory) ||
+          (SolverOpt.perm && _permDomain.isContradictory) ||
+          (SolverOpt.eq && _equalityDomain.isContradictory),
+        cheapEntails = cheapDomainsEntail
+      )
+    }
+
     private def deciderAssert(t: Term, analysisInfos: AnalysisInfos, timeout: Option[Int], isCheck: Boolean=false): (Boolean, Option[Int]) = {
       val assertRecord = new DeciderAssertRecord(t, timeout)
       val sepIdentifier = symbExLog.openScope(assertRecord)
 
-      val result = if (isKnownToBeTrue(t)) (true, None) else deciderAssertInternal(t, timeout, analysisInfos, isCheck)
+      SolverOptStats.checkCalls.incrementAndGet()
+      if (isCheck) SolverOptStats.proverCheckCalls.incrementAndGet()
+      else SolverOptStats.assertCalls.incrementAndGet()
+
+      val anyOpt = SolverOpt.interval || SolverOpt.eq || SolverOpt.perm || SolverOpt.groundCoi || SolverOpt.cex || SolverOpt.cache
+      val epoch = if (SolverOpt.cache || SolverOpt.groundCoi || SolverOpt.cex) _prover.axiomEpoch else 0L
+      val needsModel = if (anyOpt) Verifier.config.counterexample.toOption.isDefined else false
+
+      val result: (Boolean, Option[Int]) =
+        if (isKnownToBeTrue(t)) {
+          SolverOptStats.knownTrueHits.incrementAndGet()
+          (true, None)
+        } else {
+          // If t is an And and any solver opt is active, prove individual conjuncts cheaply first!
+          val remainingOpt: Option[(Term, Int)] =
+            if (anyOpt && t.isInstanceOf[And]) {
+              val conjuncts = t.topLevelConjuncts
+              var usedPerm = false
+              var usedInterval = false
+              var usedEq = false
+              var usedCoi = false
+              var usedCache = false
+              val rem = conjuncts.filterNot { c =>
+                if (isKnownToBeTrue(c)) true
+                else if (SolverOpt.perm && _permDomain.entails(c)) { usedPerm = true; true }
+                else if (SolverOpt.interval && _intervalDomain.entails(c)) { usedInterval = true; true }
+                else if (SolverOpt.eq && _equalityDomain.entails(c, pcs.assumptions)) { usedEq = true; true }
+                else if (SolverOpt.groundCoi && groundCoiEntails(c)) { usedCoi = true; true }
+                else if (SolverOpt.groundCoi && _groundCoi.lookupMonotone(c, epoch, isCheck, needsModel).contains(true)) { usedCoi = true; true }
+                else if (SolverOpt.cache && _queryCache.lookup(c, epoch, isCheck, needsModel).exists(_._1)) { usedCache = true; true }
+                else false
+              }
+              if (rem.isEmpty) {
+                if (usedPerm) { SolverOptStats.analysisHits.incrementAndGet(); SolverOptStats.permHits.incrementAndGet() }
+                else if (usedInterval) { SolverOptStats.analysisHits.incrementAndGet(); SolverOptStats.intervalHits.incrementAndGet() }
+                else if (usedEq) { SolverOptStats.analysisHits.incrementAndGet(); SolverOptStats.eqHits.incrementAndGet() }
+                else if (usedCoi) { SolverOptStats.coiHits.incrementAndGet() }
+                else if (usedCache) { SolverOptStats.cacheHits.incrementAndGet(); SolverOptStats.cacheExactHits.incrementAndGet() }
+                else SolverOptStats.knownTrueHits.incrementAndGet()
+                None
+              } else Some((And(rem), 0))
+            } else Some((t, 0))
+
+          remainingOpt match {
+            case None => (true, None)
+            case Some((goal, _)) =>
+              if (SolverOpt.perm && _permDomain.entails(goal)) {
+                SolverOptStats.analysisHits.incrementAndGet()
+                SolverOptStats.permHits.incrementAndGet()
+                (true, None)
+              } else if (SolverOpt.interval && _intervalDomain.entails(goal)) {
+                SolverOptStats.analysisHits.incrementAndGet()
+                SolverOptStats.intervalHits.incrementAndGet()
+                (true, None)
+              } else if (SolverOpt.eq && _equalityDomain.entails(goal, pcs.assumptions)) {
+                SolverOptStats.analysisHits.incrementAndGet()
+                SolverOptStats.eqHits.incrementAndGet()
+                (true, None)
+              } else if (SolverOpt.groundCoi && groundCoiEntails(goal)) {
+                SolverOptStats.coiHits.incrementAndGet()
+                (true, None)
+              } else if (SolverOpt.cex && _cexCache.provesSat(goal, epoch, isCheck, needsModel, cheapDomainsContradict)) {
+                SolverOptStats.cexHits.incrementAndGet()
+                (false, None)
+              } else {
+                val monoOpt = if (SolverOpt.groundCoi) _groundCoi.lookupMonotone(goal, epoch, isCheck, needsModel) else None
+                if (monoOpt.isDefined) {
+                  SolverOptStats.coiHits.incrementAndGet()
+                  (monoOpt.get, None)
+                } else if (SolverOpt.cache) {
+                  _queryCache.lookup(goal, epoch, isCheck, needsModel) match {
+                    case Some((res, kind)) =>
+                      SolverOptStats.cacheHits.incrementAndGet()
+                      if (kind == 0) SolverOptStats.cacheScopeHits.incrementAndGet()
+                      else if (kind == 1) SolverOptStats.cacheExactHits.incrementAndGet()
+                      else SolverOptStats.cacheAlphaHits.incrementAndGet()
+                      (res, None)
+                    case None =>
+                      SolverOptStats.cacheMisses.incrementAndGet()
+                      val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
+                      _queryCache.store(goal, epoch, r._1, isCheck)
+                      if (SolverOpt.groundCoi) {
+                        if (r._1) _groundCoi.storeUnsat(goal, epoch)
+                        else if (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))
+                          _groundCoi.storeSat(goal, epoch, exactSat = _prover.lastCheckResult == Sat)
+                      }
+                      r
+                  }
+                } else {
+                  val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
+                  if (SolverOpt.groundCoi) {
+                    if (r._1) _groundCoi.storeUnsat(goal, epoch)
+                    else if (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))
+                      _groundCoi.storeSat(goal, epoch, exactSat = _prover.lastCheckResult == Sat)
+                  }
+                  r
+                }
+              }
+          }
+        }
 
       symbExLog.closeScope(sepIdentifier)
       result
     }
 
-    protected def deciderAssertInternal(t: Term, timeout: Option[Int], analysisInfos: AnalysisInfos, isCheck: Boolean): (Boolean, Option[Int]) =
-      (proverAssert(t, timeout)(prover.assert(t, timeout)), None)
+    protected def deciderAssertInternal(t: Term, timeout: Option[Int], analysisInfos: AnalysisInfos, isCheck: Boolean): (Boolean, Option[Int]) = {
+      val ep = if (SolverOpt.cex) _prover.axiomEpoch else 0L
+      var capturedModel: Option[GroundModel] = None
+      if (SolverOpt.cex && isCheck && _cexCache.shouldFetchModel(ep)) {
+        _prover.setOnSatCallback { () =>
+          val cands = _cexCache.collectCandidateVars(t, pcs.assumptions)
+          val smtNames = cands.map(termConverter.convert)
+          capturedModel = _prover.getValuesRaw(smtNames).flatMap(_cexCache.parseGetValueReply(cands, _))
+        }
+      }
+      val t0 = if (SolverOpt.profileQueries) System.nanoTime() else 0L
+      val res = try {
+        proverAssert(t, timeout)(prover.assert(t, timeout))
+      } finally {
+        if (SolverOpt.cex) _prover.setOnSatCallback(null)
+      }
+      if (SolverOpt.cex && !res && (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
+        _cexCache.recordNonUnsat(ep, _prover.lastCheckResult == Sat, capturedModel)
+      }
+      if (SolverOpt.profileQueries) {
+        QueryProfiler.recordQuery(t, isCheck, res, System.nanoTime() - t0, pcs.assumptions.size)
+      }
+      (res, None)
+    }
 
     protected def isKnownToBeTrue(t: Term): Boolean = t match {
       case True => true

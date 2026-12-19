@@ -24,9 +24,14 @@ object SolverOpt {
   @inline def seqAny: Boolean = seqGuarded || seqUnguarded
   val interval: Boolean = envBool("VIPER_OPT_INTERVAL")
   val eq: Boolean = envBool("VIPER_OPT_EQ")
+  val perm: Boolean = envBool("VIPER_OPT_PERM")
+  val groundCoi: Boolean = envBool("VIPER_OPT_GROUND_COI")
+  val cex: Boolean = envBool("VIPER_OPT_CEX")
   val alphaCache: Boolean = envBool("VIPER_OPT_ALPHA_CACHE")
   val cache: Boolean = envBool("VIPER_OPT_CACHE") || alphaCache
   val statsFile: Option[String] = sys.env.get("VIPER_STATS_FILE").filter(_.nonEmpty)
+  val profileQueries: Boolean = envBool("VIPER_PROFILE_QUERIES")
+  val profileFile: Option[String] = sys.env.get("VIPER_PROFILE_FILE").filter(_.nonEmpty)
 
   private val quantifierDepth = new ThreadLocal[Int] {
     override def initialValue(): Int = 0
@@ -52,6 +57,9 @@ object SolverOptStats {
   val analysisHits = new AtomicLong(0L)
   val intervalHits = new AtomicLong(0L)
   val eqHits = new AtomicLong(0L)
+  val permHits = new AtomicLong(0L)
+  val coiHits = new AtomicLong(0L)
+  val cexHits = new AtomicLong(0L)
   val cacheHits = new AtomicLong(0L)
   val cacheExactHits = new AtomicLong(0L)
   val cacheAlphaHits = new AtomicLong(0L)
@@ -62,7 +70,11 @@ object SolverOptStats {
   val smtAssertCalls = new AtomicLong(0L)
   val smtSmokeCalls = new AtomicLong(0L)
   val smtSaturateCalls = new AtomicLong(0L)
+  val smtSatCalls = new AtomicLong(0L)
+  val smtUnknownCalls = new AtomicLong(0L)
   val smtTimeNs = new AtomicLong(0L)
+  val proverIoNs = new AtomicLong(0L)
+  val proverResetNs = new AtomicLong(0L)
 
   val simpRewrites = new AtomicLong(0L)
   val canonSwaps = new AtomicLong(0L)
@@ -70,6 +82,39 @@ object SolverOptStats {
 
   @volatile var lastElapsedMs: Long = 0L
   @volatile var lastErrors: Int = -1
+
+  def resetAll(): Unit = {
+    checkCalls.set(0L)
+    assertCalls.set(0L)
+    proverCheckCalls.set(0L)
+    smokeChecks.set(0L)
+    knownTrueHits.set(0L)
+    analysisHits.set(0L)
+    intervalHits.set(0L)
+    eqHits.set(0L)
+    permHits.set(0L)
+    coiHits.set(0L)
+    cexHits.set(0L)
+    cacheHits.set(0L)
+    cacheExactHits.set(0L)
+    cacheAlphaHits.set(0L)
+    cacheScopeHits.set(0L)
+    cacheMisses.set(0L)
+    smtCalls.set(0L)
+    smtAssertCalls.set(0L)
+    smtSmokeCalls.set(0L)
+    smtSaturateCalls.set(0L)
+    smtSatCalls.set(0L)
+    smtUnknownCalls.set(0L)
+    smtTimeNs.set(0L)
+    proverIoNs.set(0L)
+    proverResetNs.set(0L)
+    simpRewrites.set(0L)
+    canonSwaps.set(0L)
+    seqRewrites.set(0L)
+    lastElapsedMs = 0L
+    lastErrors = -1
+  }
 
   def recordSmtAssert(elapsedNs: Long): Unit = {
     smtCalls.incrementAndGet()
@@ -102,6 +147,9 @@ object SolverOptStats {
            |  "analysis_hits": ${analysisHits.get()},
            |  "interval_hits": ${intervalHits.get()},
            |  "eq_hits": ${eqHits.get()},
+           |  "perm_hits": ${permHits.get()},
+           |  "coi_hits": ${coiHits.get()},
+           |  "cex_hits": ${cexHits.get()},
            |  "cache_hits": ${cacheHits.get()},
            |  "cache_exact_hits": ${cacheExactHits.get()},
            |  "cache_alpha_hits": ${cacheAlphaHits.get()},
@@ -1163,6 +1211,39 @@ final class EqualityDomain {
     }
   }
 
+  def normalizeTerm(t: Term): Term = if (cur.parent.isEmpty) t else normalize(t, 0)
+
+  def contradicts(t: Term, depth: Int = 0): Boolean = {
+    if (cur.contradictory) return true
+    if (depth > 8) return false
+    if (cur.knownFalse.contains(t) || find(t) == False) return true
+    t match {
+      case False => true
+      case True => false
+      case Not(inner) => cur.knownTrue.contains(inner) || find(inner) == True
+      case and: And => and.ts.exists(contradicts(_, depth + 1))
+      case or: Or => or.ts.forall(contradicts(_, depth + 1))
+      case BuiltinEquals(a, b) =>
+        val ra = normalize(a, 0); val rb = normalize(b, 0)
+        isDistinctLiterals(ra, rb) || cur.diseqs.contains(normPair(ra, rb))
+      case CustomEquals(a, b) =>
+        val ra = normalize(a, 0); val rb = normalize(b, 0)
+        isDistinctLiterals(ra, rb) || cur.diseqs.contains(normPair(ra, rb))
+      case Not(BuiltinEquals(a, b)) =>
+        val ra = find(a); val rb = find(b)
+        ra == rb || normalize(a, 0) == normalize(b, 0)
+      case Not(CustomEquals(a, b)) =>
+        val ra = find(a); val rb = find(b)
+        ra == rb || normalize(a, 0) == normalize(b, 0)
+      case _ =>
+        if (cur.parent.isEmpty) false
+        else {
+          val n = normalize(t, 0)
+          n == False || cur.knownFalse.contains(n)
+        }
+    }
+  }
+
   def entails(t: Term, pcsAssumptions: InsertionOrderedSet[Term], depth: Int = 0): Boolean = {
     if (cur.contradictory) return true
     if (depth > 8) return false
@@ -1475,5 +1556,158 @@ final class QueryCache {
     }
 
     AlphaKey(epoch, goalStr, pcBuilder.result())
+  }
+}
+
+/* ============================================================================
+ * Optional Query-Shape Profiler (only active when VIPER_PROFILE_QUERIES=1)
+ * ============================================================================ */
+
+object QueryProfiler {
+  final class CatStats {
+    var total: Long = 0L
+    var unsat: Long = 0L
+    var sat: Long = 0L
+    var checkCount: Long = 0L
+    var assertCount: Long = 0L
+    var timeNs: Long = 0L
+    var unsatTimeNs: Long = 0L
+    var satTimeNs: Long = 0L
+    var groundCount: Long = 0L
+    var pcLe48Count: Long = 0L
+    var pcGt48Count: Long = 0L
+  }
+
+  private val cats = new mutable.HashMap[String, CatStats]()
+  private val samples = new mutable.ArrayBuffer[(Long, String, Boolean, Boolean, Int, String)]()
+  private var smokeCount: Long = 0L
+  private var smokeUnsat: Long = 0L
+  private var smokeTimeNs: Long = 0L
+
+  def reset(): Unit = this.synchronized {
+    cats.clear()
+    samples.clear()
+    smokeCount = 0L
+    smokeUnsat = 0L
+    smokeTimeNs = 0L
+  }
+
+  private def containsQuant(t: Term, depth: Int = 0): Boolean = {
+    if (depth > 8) false
+    else t match {
+      case _: Quantification => true
+      case _: Literal | _: Var => false
+      case _ => t.subterms.exists(containsQuant(_, depth + 1))
+    }
+  }
+
+  private def containsKind(t: Term, depth: Int = 0): String = {
+    if (depth > 8) return ""
+    t match {
+      case _: SeqTerm | _: SeqLength | _: SeqAt | _: SeqIn | _: SeqInTrigger => "seq"
+      case _: SetTerm | _: SetIn | _: SetCardinality | _: SetSubset | _: SetDisjoint => "set"
+      case _: MapTerm | _: MapLookup | _: MapCardinality | _: MapDomain | _: MapRange => "map"
+      case _: MultisetTerm | _: MultisetCount | _: MultisetCardinality | _: MultisetSubset => "mset"
+      case _: Quantification => "quant"
+      case _: Literal | _: Var => ""
+      case _ =>
+        val it = t.subterms.iterator
+        while (it.hasNext) {
+          val k = containsKind(it.next(), depth + 1)
+          if (k.nonEmpty) return k
+        }
+        ""
+    }
+  }
+
+  def classify(t: Term): String = t match {
+    case _: PermLess | _: PermAtMost | _: IsValidPermVal | _: IsReadPermVar => "perm_cmp"
+    case Less(a, _) if a.sort == sorts.Perm => "perm_cmp"
+    case AtMost(a, _) if a.sort == sorts.Perm => "perm_cmp"
+    case Greater(a, _) if a.sort == sorts.Perm => "perm_cmp"
+    case AtLeast(a, _) if a.sort == sorts.Perm => "perm_cmp"
+    case Not(_: PermLess | _: PermAtMost) => "perm_cmp"
+    case Equals(a, _) if a.sort == sorts.Perm => "perm_eq"
+    case Not(Equals(a, _)) if a.sort == sorts.Perm => "perm_eq"
+    case _: Quantification => "quant"
+    case _ =>
+      val deep = containsKind(t, 0)
+      if (deep.nonEmpty) deep
+      else t match {
+        case Less(a, _) if a.sort == sorts.Int => "int_cmp"
+        case AtMost(a, _) if a.sort == sorts.Int => "int_cmp"
+        case Greater(a, _) if a.sort == sorts.Int => "int_cmp"
+        case AtLeast(a, _) if a.sort == sorts.Int => "int_cmp"
+        case Not(Less(a, _)) if a.sort == sorts.Int => "int_cmp"
+        case Not(AtMost(a, _)) if a.sort == sorts.Int => "int_cmp"
+        case Not(Greater(a, _)) if a.sort == sorts.Int => "int_cmp"
+        case Not(AtLeast(a, _)) if a.sort == sorts.Int => "int_cmp"
+        case Equals(a, _) if a.sort == sorts.Int => "int_eq"
+        case Not(Equals(a, _)) if a.sort == sorts.Int => "int_eq"
+        case Equals(a, _) if a.sort == sorts.Ref => "ref_eq"
+        case Not(Equals(a, _)) if a.sort == sorts.Ref => "ref_eq"
+        case _: App | Not(_: App) => "app_pred"
+        case Equals(_, _) | Not(Equals(_, _)) => "other_eq"
+        case _: And | _: Or | _: Implies | _: Iff | _: Ite | _: Not => "bool_comb"
+        case _ => "other"
+      }
+  }
+
+  def recordQuery(goal: Term, isCheck: Boolean, result: Boolean, elapsedNs: Long, pcSize: Int): Unit = this.synchronized {
+    val cat = classify(goal)
+    val cs = cats.getOrElseUpdate(cat, new CatStats())
+    cs.total += 1
+    if (result) { cs.unsat += 1; cs.unsatTimeNs += elapsedNs }
+    else { cs.sat += 1; cs.satTimeNs += elapsedNs }
+    if (isCheck) cs.checkCount += 1 else cs.assertCount += 1
+    cs.timeNs += elapsedNs
+    if (!containsQuant(goal)) cs.groundCount += 1
+    if (pcSize <= 48) cs.pcLe48Count += 1 else cs.pcGt48Count += 1
+    if (samples.length < 4000) {
+      val s = goal.toString
+      val trimmed = if (s.length > 160) s.substring(0, 160) + "..." else s
+      samples += ((elapsedNs, cat, isCheck, result, pcSize, trimmed))
+    }
+  }
+
+  def recordSmoke(result: Boolean, elapsedNs: Long): Unit = this.synchronized {
+    smokeCount += 1
+    if (result) smokeUnsat += 1
+    smokeTimeNs += elapsedNs
+  }
+
+  private def esc(s: String): String =
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")
+
+  def dumpToFile(path: String): Unit = this.synchronized {
+    val sb = new java.lang.StringBuilder(4096)
+    sb.append("{\n  \"smoke\": {\"count\": ").append(smokeCount)
+      .append(", \"unsat\": ").append(smokeUnsat)
+      .append(", \"time_ms\": ").append(f"${smokeTimeNs / 1e6}%.3f").append("},\n")
+    sb.append("  \"categories\": {\n")
+    val entries = cats.toSeq.sortBy(-_._2.timeNs)
+    entries.zipWithIndex.foreach { case ((k, v), idx) =>
+      sb.append(s"""    "$k": {"total": ${v.total}, "unsat": ${v.unsat}, "sat": ${v.sat}, "check": ${v.checkCount}, "assert": ${v.assertCount}, "ground": ${v.groundCount}, "pc_le48": ${v.pcLe48Count}, "pc_gt48": ${v.pcGt48Count}, "time_ms": ${f"${v.timeNs / 1e6}%.3f"}, "unsat_ms": ${f"${v.unsatTimeNs / 1e6}%.3f"}, "sat_ms": ${f"${v.satTimeNs / 1e6}%.3f"}}""")
+      if (idx + 1 < entries.length) sb.append(",")
+      sb.append("\n")
+    }
+    sb.append("  },\n  \"top_slowest\": [\n")
+    val top = samples.sortBy(-_._1).take(60)
+    top.zipWithIndex.foreach { case ((ns, cat, isCheck, res, pcSz, txt), idx) =>
+      sb.append(s"""    {"ms": ${f"${ns / 1e6}%.3f"}, "cat": "$cat", "is_check": $isCheck, "result": $res, "pc_size": $pcSz, "goal": "${esc(txt)}"}""")
+      if (idx + 1 < top.length) sb.append(",")
+      sb.append("\n")
+    }
+    sb.append("  ],\n  \"perm_samples\": [\n")
+    val perms = samples.filter(_._2.startsWith("perm_")).sortBy(-_._1).take(40)
+    perms.zipWithIndex.foreach { case ((ns, cat, isCheck, res, pcSz, txt), idx) =>
+      sb.append(s"""    {"ms": ${f"${ns / 1e6}%.3f"}, "cat": "$cat", "is_check": $isCheck, "result": $res, "pc_size": $pcSz, "goal": "${esc(txt)}"}""")
+      if (idx + 1 < perms.length) sb.append(",")
+      sb.append("\n")
+    }
+    sb.append("  ]\n}\n")
+    val bw = new BufferedWriter(new FileWriter(path))
+    try bw.write(sb.toString)
+    finally bw.close()
   }
 }

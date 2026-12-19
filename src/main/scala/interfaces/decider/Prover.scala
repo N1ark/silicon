@@ -74,4 +74,19 @@ trait Prover extends ProverLike with StatefulComponent {
   def getAllDecls(): Seq[Decl]
 
   def getAllEmits(): Seq[String]
+
+  def axiomEpoch: Long = 0L
+
+  def lastCheckResult: Result = Unknown
+
+  def lastCheckTimedOut: Boolean = false
+
+  /** Optional hook called right before pop() when a check-sat returned Sat or non-timeout Unknown, to fetch ground variable values. */
+  def setOnSatCallback(cb: () => Unit): Unit = {}
+
+  /** Optional listener invoked when global axioms are emitted directly to the prover. */
+  def setOnAxiomListener(cb: Term => Unit): Unit = {}
+
+  /** Queries `(get-value (...))` for a small list of SMT-LIB terms while a model is live. */
+  def getValuesRaw(smtTerms: Seq[String]): Option[String] = None
 }
