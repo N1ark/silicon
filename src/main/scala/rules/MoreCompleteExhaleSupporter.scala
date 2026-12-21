@@ -563,7 +563,7 @@ object moreCompleteExhaleSupporter extends SymbolicExecutionRules {
     }
   }
 
-  private val freeReceiver = Var(Identifier("?rcvr"), sorts.Ref, false)
+  private def freeReceiver = Var(Identifier("?rcvr"), sorts.Ref, false)
   private val freeReceiverExp = ast.LocalVar("?rcvr", ast.Ref)()
 
   def assumeFieldPermissionUpperBounds(h: Heap, v: Verifier, analysisInfos: AnalysisInfos): Unit = {

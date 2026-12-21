@@ -598,9 +598,35 @@ trait CondFlyweightFactory[T, U, V <: U with ConditionalFlyweight[T, V]] extends
   *           apply methods)
   * @tparam V class we are creating instances of
   */
+object FlyweightPoolRegistry {
+  private val factories =
+    new java.util.concurrent.ConcurrentLinkedQueue[GeneralCondFlyweightFactory[_, _, _, _]]()
+
+  def register(f: GeneralCondFlyweightFactory[_, _, _, _]): Unit = {
+    factories.add(f)
+  }
+
+  def clearAll(): Unit = {
+    val it = factories.iterator()
+    while (it.hasNext) {
+      it.next().clearPool()
+    }
+    // Re-seed static predef instances so reference-equality flyweight checks remain consistent.
+    IntLiteral.pool.put(predef.Zero.equalityDefiningMembers, predef.Zero)
+    IntLiteral.pool.put(predef.One.equalityDefiningMembers, predef.One)
+    Var.pool.put(predef.`?s`.equalityDefiningMembers, predef.`?s`)
+    Var.pool.put(predef.`?r`.equalityDefiningMembers, predef.`?r`)
+  }
+}
+
 trait GeneralCondFlyweightFactory[IF, T <: IF, U, V <: U with ConditionalFlyweight[T, V]] extends (IF => U) {
 
   var pool = new TrieMap[T, V]()
+  FlyweightPoolRegistry.register(this)
+
+  def clearPool(): Unit = {
+    pool = new TrieMap[T, V]()
+  }
 
   def createIfNonExistent(args: T): V = {
     if (Verifier.config.useFlyweight) {
@@ -1063,6 +1089,14 @@ object Or extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, O
 
   @inline
   def createOr(ts: Seq[Term]): Term = {
+    import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+    if (SolverOpt.rawTerms) {
+      return ts match {
+        case Seq() => False
+        case Seq(t) => t
+        case _ => createIfNonExistent(ts)
+      }
+    }
     val flattened = ts.flatMap { case Or(ts1) => ts1; case other => other :: Nil}
     val disjuncts = flattened.filterNot(_ == False).distinct
 
@@ -1071,7 +1105,6 @@ object Or extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, O
       case Seq(t) => t
       case _ if disjuncts.contains(True) => True
       case _ =>
-        import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
         if (SolverOpt.simp && !SolverOpt.inQuantifier) {
           val set = disjuncts.toSet
           if (disjuncts.exists { case Not(inner) => set.contains(inner) && !TermOptHelpers.hasTriggerableApp(inner); case _ => false }) {
@@ -1112,6 +1145,14 @@ object And extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, 
 
   @inline
   def createAnd(ts: Seq[Term]): Term = {
+    import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
+    if (SolverOpt.rawTerms) {
+      return ts match {
+        case Seq() => True
+        case Seq(t) => t
+        case _ => createIfNonExistent(ts)
+      }
+    }
     val flattened = ts.flatMap { case And(ts1) => ts1; case other => other :: Nil }
     val conjuncts = flattened.filterNot(_ == True).distinct
 
@@ -1120,7 +1161,6 @@ object And extends GeneralCondFlyweightFactory[Iterable[Term], Seq[Term], Term, 
       case Seq(t) => t
       case _ if conjuncts.contains(False) => False
       case _ =>
-        import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
         if (SolverOpt.simp && !SolverOpt.inQuantifier) {
           val set = conjuncts.toSet
           if (conjuncts.exists { case Not(inner) => set.contains(inner) && !TermOptHelpers.hasTriggerableApp(inner); case _ => false }) {
@@ -1287,9 +1327,12 @@ object BuiltinEquals extends CondFlyweightFactory[(Term, Term), BooleanTerm, Bui
         // NOTE: The != case is only justified because permission literals are stored in a normal form
         // such that two literals are semantically equivalent iff they are syntactically equivalent.
         BooleanLiteral(p0.literal == p1.literal)
-      case (e0, e1) if ((SolverOpt.simp || SolverOpt.canon) && !SolverOpt.inQuantifier) ||
+      case (e0, e1) if (SolverOpt.simp && !SolverOpt.inQuantifier) ||
                        (SolverOpt.seqAny && e0.sort.isInstanceOf[sorts.Seq]) =>
         KanonGeneratedViperRules.eq(e0, e1, (a, b) => createIfNonExistent((a, b))).asInstanceOf[BooleanTerm]
+      case (e0, e1) if SolverOpt.canon && !SolverOpt.inQuantifier =>
+        if (ViperKanonPrims.canonTagLe(e0, e1)) createIfNonExistent((e0, e1))
+        else createIfNonExistent((e1, e0))
       case _ => createIfNonExistent(v0)
     }
   }
@@ -1494,42 +1537,48 @@ class PermTimes private[terms] (val p0: Term, val p1: Term)
 }
 
 object WildcardSimplifyingPermTimes extends ((Term, Term) => Term) {
-  override def apply(t0: Term, t1: Term): Term = (t0, t1) match {
-    case (v1: Var, v2: Var) if v1.isWildcard && v2.isWildcard => if (v1.id.name.compareTo(v2.id.name) > 0) v1 else v2
-    case (v1: Var, pl: PermLiteral) if v1.isWildcard && pl.literal > Rational.zero => v1
-    case (pl: PermLiteral, v2: Var) if v2.isWildcard && pl.literal > Rational.zero => v2
-    case (Ite(c, t1, t2), t3) => Ite(c, WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
-    case (PermPlus(t1, t2), t3) => PermPlus(WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
-    case (t1, PermPlus(t2, t3)) => PermPlus(WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
-    case (PermMinus(t1, t2), t3) => PermMinus(WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
-    case (t1, PermMinus(t2, t3)) => PermMinus(WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
-    case (t1, Ite(c, t2, t3)) => Ite(c, WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
-    case _ => PermTimes(t0, t1)
+  override def apply(t0: Term, t1: Term): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return PermTimes(t0, t1)
+    (t0, t1) match {
+      case (v1: Var, v2: Var) if v1.isWildcard && v2.isWildcard => if (v1.id.name.compareTo(v2.id.name) > 0) v1 else v2
+      case (v1: Var, pl: PermLiteral) if v1.isWildcard && pl.literal > Rational.zero => v1
+      case (pl: PermLiteral, v2: Var) if v2.isWildcard && pl.literal > Rational.zero => v2
+      case (Ite(c, t1, t2), t3) => Ite(c, WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
+      case (PermPlus(t1, t2), t3) => PermPlus(WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
+      case (t1, PermPlus(t2, t3)) => PermPlus(WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
+      case (PermMinus(t1, t2), t3) => PermMinus(WildcardSimplifyingPermTimes(t1, t3), WildcardSimplifyingPermTimes(t2, t3))
+      case (t1, PermMinus(t2, t3)) => PermMinus(WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
+      case (t1, Ite(c, t2, t3)) => Ite(c, WildcardSimplifyingPermTimes(t1, t2), WildcardSimplifyingPermTimes(t1, t3))
+      case _ => PermTimes(t0, t1)
+    }
   }
 }
 
 object PermTimes extends CondFlyweightTermFactory[(Term, Term), PermTimes] {
   import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
 
-  override def apply(v0: (Term, Term)): Term = v0 match {
-    case (FullPerm, t) => t
-    case (t, FullPerm) => t
-    case (NoPerm, _) => NoPerm
-    case (_, NoPerm) => NoPerm
-    case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal * p1.literal)
-    case (Ite(c, t1, t2), t3) => Ite(c, PermTimes(t1, t3), PermTimes(t2, t3))
-    case (PermPlus(t1, t2), t3) => PermPlus(PermTimes(t1, t3), PermTimes(t2, t3))
-    case (t1, PermPlus(t2, t3)) => PermPlus(PermTimes(t1, t2), PermTimes(t1, t3))
-    case (PermMinus(t1, t2), t3) => PermMinus(PermTimes(t1, t3), PermTimes(t2, t3))
-    case (t1, PermMinus(t2, t3)) => PermMinus(PermTimes(t1, t2), PermTimes(t1, t3))
-    case (t1, Ite(c, t2, t3)) => Ite(c, PermTimes(t1, t2), PermTimes(t1, t3))
-    case (e0, e1) =>
-      if (SolverOpt.canon && !SolverOpt.inQuantifier &&
-          !TermOptHelpers.hasTriggerableApp(e0) && !TermOptHelpers.hasTriggerableApp(e1) &&
-          TermOptHelpers.termOrder(e0, e1) > 0) {
-        SolverOptStats.canonSwaps.incrementAndGet()
-        createIfNonExistent((e1, e0))
-      } else createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (FullPerm, t) => t
+      case (t, FullPerm) => t
+      case (NoPerm, _) => NoPerm
+      case (_, NoPerm) => NoPerm
+      case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal * p1.literal)
+      case (Ite(c, t1, t2), t3) => Ite(c, PermTimes(t1, t3), PermTimes(t2, t3))
+      case (PermPlus(t1, t2), t3) => PermPlus(PermTimes(t1, t3), PermTimes(t2, t3))
+      case (t1, PermPlus(t2, t3)) => PermPlus(PermTimes(t1, t2), PermTimes(t1, t3))
+      case (PermMinus(t1, t2), t3) => PermMinus(PermTimes(t1, t3), PermTimes(t2, t3))
+      case (t1, PermMinus(t2, t3)) => PermMinus(PermTimes(t1, t2), PermTimes(t1, t3))
+      case (t1, Ite(c, t2, t3)) => Ite(c, PermTimes(t1, t2), PermTimes(t1, t3))
+      case (e0, e1) =>
+        if (SolverOpt.canon && !SolverOpt.inQuantifier &&
+            !TermOptHelpers.hasTriggerableApp(e0) && !TermOptHelpers.hasTriggerableApp(e1) &&
+            TermOptHelpers.termOrder(e0, e1) > 0) {
+          SolverOptStats.canonSwaps.incrementAndGet()
+          createIfNonExistent((e1, e0))
+        } else createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): PermTimes = new PermTimes(args._1, args._2)
@@ -1546,12 +1595,15 @@ class IntPermTimes private[terms] (val p0: Term, val p1: Term)
 object IntPermTimes extends CondFlyweightTermFactory[(Term, Term), IntPermTimes] {
   import predef.{One, Zero}
 
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (Zero, _) => NoPerm
-    case (One, t) => t
-    case (_, NoPerm) => NoPerm
-    case (IntLiteral(i), p: PermLiteral) => FractionPermLiteral(Rational(i, 1) * p.literal)
-    case (_, _) => createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (Zero, _) => NoPerm
+      case (One, t) => t
+      case (_, NoPerm) => NoPerm
+      case (IntLiteral(i), p: PermLiteral) => FractionPermLiteral(Rational(i, 1) * p.literal)
+      case (_, _) => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): IntPermTimes = new IntPermTimes(args._1, args._2)
@@ -1570,10 +1622,13 @@ class PermIntDiv private[terms] (val p0: Term, val p1: Term)
 object PermIntDiv extends CondFlyweightTermFactory[(Term, Term), PermIntDiv] {
   import predef.One
 
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (t, One) => t
-    case (p: PermLiteral, IntLiteral(i)) if i != 0 => FractionPermLiteral(p.literal / Rational(i, 1))
-    case (_, _) => createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (t, One) => t
+      case (p: PermLiteral, IntLiteral(i)) if i != 0 => FractionPermLiteral(p.literal / Rational(i, 1))
+      case (_, _) => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): PermIntDiv = new PermIntDiv(args._1, args._2)
@@ -1611,27 +1666,30 @@ class PermPlus private[terms] (val p0: Term, val p1: Term)
 object PermPlus extends CondFlyweightTermFactory[(Term, Term), PermPlus] {
   import viper.silicon.decider.{SolverOpt, SolverOptStats, TermOptHelpers}
 
-  override def apply(v0: (Term, Term)): Term = v0 match {
-    case (NoPerm, t1) => t1
-    case (t0, NoPerm) => t0
-    case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal + p1.literal)
-    case (FractionPerm(n1, d1), FractionPerm(n2, d2)) if d1 == d2 => FractionPerm(Plus(n1, n2), d1)
-    case (PermMinus(t00, t01), t1) if t01 == t1 => t00
-    case (t0, PermMinus(t10, t11)) if t11 == t0 => t10
-    case (PermNegation(p0), p1) => PermMinus(p1, p0)
-    case (p0, PermNegation(p1)) => PermMinus(p0, p1)
-    case (e0, e1) =>
-      if (SolverOpt.simp && !SolverOpt.inQuantifier) {
-        (e0, e1) match {
-          case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) =>
-            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
-          case (p1: PermLiteral, PermPlus(x, p2: PermLiteral)) =>
-            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
-          case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) =>
-            SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p2.literal - p1.literal))
-          case _ => finishCreate(e0, e1)
-        }
-      } else finishCreate(e0, e1)
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (NoPerm, t1) => t1
+      case (t0, NoPerm) => t0
+      case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal + p1.literal)
+      case (FractionPerm(n1, d1), FractionPerm(n2, d2)) if d1 == d2 => FractionPerm(Plus(n1, n2), d1)
+      case (PermMinus(t00, t01), t1) if t01 == t1 => t00
+      case (t0, PermMinus(t10, t11)) if t11 == t0 => t10
+      case (PermNegation(p0), p1) => PermMinus(p1, p0)
+      case (p0, PermNegation(p1)) => PermMinus(p0, p1)
+      case (e0, e1) =>
+        if (SolverOpt.simp && !SolverOpt.inQuantifier) {
+          (e0, e1) match {
+            case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) =>
+              SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
+            case (p1: PermLiteral, PermPlus(x, p2: PermLiteral)) =>
+              SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal + p2.literal))
+            case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) =>
+              SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p2.literal - p1.literal))
+            case _ => finishCreate(e0, e1)
+          }
+        } else finishCreate(e0, e1)
+    }
   }
 
   private def finishCreate(e0: Term, e1: Term): PermPlus = {
@@ -1662,19 +1720,22 @@ class PermMinus private[terms] (val p0: Term, val p1: Term)
 object PermMinus extends CondFlyweightTermFactory[(Term, Term), PermMinus] {
   import viper.silicon.decider.{SolverOpt, SolverOptStats}
 
-  override def apply(v0: (Term, Term)): Term = v0 match {
-    case (t0, NoPerm) => t0
-    case (p0, p1) if p0 == p1 => NoPerm
-    case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal - p1.literal)
-    case (p0, PermMinus(p1, p2)) if p0 == p1 => p2
-    case (PermPlus(p0, p1), p2) if p0 == p2 => p1
-    case (PermPlus(p0, p1), p2) if p1 == p2 => p0
-    case (p0, PermNegation(p1)) => PermPlus(p0, p1)
-    case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
-      SolverOptStats.simpRewrites.incrementAndGet(); PermMinus(x, FractionPermLiteral(p1.literal + p2.literal))
-    case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
-      SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal - p2.literal))
-    case (_, _) => createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (t0, NoPerm) => t0
+      case (p0, p1) if p0 == p1 => NoPerm
+      case (p0: PermLiteral, p1: PermLiteral) => FractionPermLiteral(p0.literal - p1.literal)
+      case (p0, PermMinus(p1, p2)) if p0 == p1 => p2
+      case (PermPlus(p0, p1), p2) if p0 == p2 => p1
+      case (PermPlus(p0, p1), p2) if p1 == p2 => p0
+      case (p0, PermNegation(p1)) => PermPlus(p0, p1)
+      case (PermMinus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
+        SolverOptStats.simpRewrites.incrementAndGet(); PermMinus(x, FractionPermLiteral(p1.literal + p2.literal))
+      case (PermPlus(x, p1: PermLiteral), p2: PermLiteral) if SolverOpt.simp && !SolverOpt.inQuantifier =>
+        SolverOptStats.simpRewrites.incrementAndGet(); PermPlus(x, FractionPermLiteral(p1.literal - p2.literal))
+      case (_, _) => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): PermMinus = new PermMinus(args._1, args._2)
@@ -1687,10 +1748,13 @@ class PermNegation(val p: Term) extends Permissions
 }
 
 object PermNegation extends CondFlyweightTermFactory[Term, PermNegation] {
-  override def apply(p: Term) = p match {
-    case PermNegation(pp) => pp
-    case NoPerm => p
-    case _ => createIfNonExistent(p)
+  override def apply(p: Term): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(p)
+    p match {
+      case PermNegation(pp) => pp
+      case NoPerm => p
+      case _ => createIfNonExistent(p)
+    }
   }
 
   override def actualCreate(arg: Term): PermNegation = new PermNegation(arg)
@@ -1708,6 +1772,7 @@ class PermLess private[terms] (val p0: Term, val p1: Term)
 
 object PermLess extends CondFlyweightTermFactory[(Term, Term), PermLess] {
   override def apply(v0: (Term, Term)): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(v0)
     v0 match {
       case (t0, t1) if t0 == t1 => False
       case (p0: PermLiteral, p1: PermLiteral) => BooleanLiteral(p0.literal < p1.literal)
@@ -1732,10 +1797,13 @@ class PermAtMost private[terms] (val p0: Term, val p1: Term) extends ComparisonT
 }
 
 object PermAtMost extends CondFlyweightTermFactory[(Term, Term), PermAtMost] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (p0: PermLiteral, p1: PermLiteral) => BooleanLiteral(p0.literal <= p1.literal)
-    case (t0, t1) if t0 == t1 => True
-    case _ => createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (p0: PermLiteral, p1: PermLiteral) => BooleanLiteral(p0.literal <= p1.literal)
+      case (t0, t1) if t0 == t1 => True
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): PermAtMost = new PermAtMost(args._1, args._2)
@@ -1752,10 +1820,13 @@ class PermMin private[terms] (val p0: Term, val p1: Term) extends Permissions
 }
 
 object PermMin extends CondFlyweightTermFactory[(Term, Term), PermMin] {
-  override def apply(v0: (Term, Term)) = v0 match {
-    case (t0, t1) if t0 == t1 => t0
-    case (p0: PermLiteral, p1: PermLiteral) => if (p0.literal > p1.literal) p1 else p0
-    case _ => createIfNonExistent(v0)
+  override def apply(v0: (Term, Term)): Term = {
+    if (viper.silicon.decider.SolverOpt.rawTerms) return createIfNonExistent(v0)
+    v0 match {
+      case (t0, t1) if t0 == t1 => t0
+      case (p0: PermLiteral, p1: PermLiteral) => if (p0.literal > p1.literal) p1 else p0
+      case _ => createIfNonExistent(v0)
+    }
   }
 
   override def actualCreate(args: (Term, Term)): PermMin = new PermMin(args._1, args._2)
@@ -3214,7 +3285,7 @@ object perms {
     ast.GeCmp(e, ast.NoPerm()())(pos, info, errT)
 
   def IsPositive(p: Term): Term = p match {
-    case p: PermLiteral => BooleanLiteral(p.literal > Rational.zero)
+    case p: PermLiteral if !viper.silicon.decider.SolverOpt.rawTerms => BooleanLiteral(p.literal > Rational.zero)
     case _ => PermLess(NoPerm, p)
   }
 
@@ -3222,7 +3293,7 @@ object perms {
     ast.GtCmp(e, ast.NoPerm()())(pos, info, errT)
 
   def IsNonPositive(p: Term): Term = p match {
-    case p: PermLiteral => BooleanLiteral(p.literal <= Rational.zero)
+    case p: PermLiteral if !viper.silicon.decider.SolverOpt.rawTerms => BooleanLiteral(p.literal <= Rational.zero)
     case _ => Or(p === NoPerm, PermLess(p, NoPerm))
   }
 

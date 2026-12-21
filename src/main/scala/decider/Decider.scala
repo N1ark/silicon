@@ -217,7 +217,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       if (SolverOpt.perm) _permDomain.reset()
       if (SolverOpt.groundCoi) _groundCoi.reset()
       if (SolverOpt.cex) _cexCache.reset()
-      if (SolverOpt.cache) _queryCache.reset()
+      if (SolverOpt.anyCache) _queryCache.reset()
       while (prover.pushPopScopeDepth > 1){
         prover.pop()
       }
@@ -231,7 +231,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
           if (SolverOpt.perm) _permDomain.assume(t)
           if (SolverOpt.groundCoi) _groundCoi.addAssumption(t)
           if (SolverOpt.cex) _cexCache.onAssume(t)
-          if (SolverOpt.cache) _queryCache.addAssumption(t)
+          if (SolverOpt.anyCache) _queryCache.addAssumption(t)
         }
         prover.push(timeout = Verifier.config.pushTimeout.toOption)
         if (SolverOpt.interval) _intervalDomain.pushScope()
@@ -239,7 +239,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
         if (SolverOpt.perm) _permDomain.pushScope()
         if (SolverOpt.groundCoi) _groundCoi.pushScope()
         if (SolverOpt.cex) _cexCache.pushScope()
-        if (SolverOpt.cache) _queryCache.pushScope()
+        if (SolverOpt.anyCache) _queryCache.pushScope()
       })
     }
 
@@ -353,7 +353,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       if (SolverOpt.perm) _permDomain.pushScope()
       if (SolverOpt.groundCoi) _groundCoi.pushScope()
       if (SolverOpt.cex) _cexCache.pushScope()
-      if (SolverOpt.cache) _queryCache.pushScope()
+      if (SolverOpt.anyCache) _queryCache.pushScope()
       _prover.push(timeout = Verifier.config.pushTimeout.toOption)
       //symbExLog.closeScope(sepIdentifier)
     }
@@ -368,7 +368,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       if (SolverOpt.perm) _permDomain.popScope()
       if (SolverOpt.groundCoi) _groundCoi.popScope()
       if (SolverOpt.cex) _cexCache.popScope()
-      if (SolverOpt.cache) _queryCache.popScope()
+      if (SolverOpt.anyCache) _queryCache.popScope()
       //symbExLog.closeScope(sepIdentifier)
     }
 
@@ -531,7 +531,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
         if (SolverOpt.perm) terms foreach _permDomain.assume
         if (SolverOpt.groundCoi) terms foreach _groundCoi.addAssumption
         if (SolverOpt.cex) terms foreach _cexCache.onAssume
-        if (SolverOpt.cache) terms foreach _queryCache.addAssumption
+        if (SolverOpt.anyCache) terms foreach _queryCache.addAssumption
 
         /* Add terms to the prover's assumptions */
         terms foreach proverAssume
@@ -686,8 +686,8 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       if (isCheck) SolverOptStats.proverCheckCalls.incrementAndGet()
       else SolverOptStats.assertCalls.incrementAndGet()
 
-      val anyOpt = SolverOpt.interval || SolverOpt.eq || SolverOpt.perm || SolverOpt.groundCoi || SolverOpt.cex || SolverOpt.cache
-      val epoch = if (SolverOpt.cache || SolverOpt.groundCoi || SolverOpt.cex) _prover.axiomEpoch else 0L
+      val anyOpt = SolverOpt.interval || SolverOpt.eq || SolverOpt.perm || SolverOpt.groundCoi || SolverOpt.cex || SolverOpt.anyCache
+      val epoch = if (SolverOpt.anyCache || SolverOpt.groundCoi || SolverOpt.cex) _prover.axiomEpoch else 0L
       val needsModel = if (anyOpt) Verifier.config.counterexample.toOption.isDefined else false
 
       val result: (Boolean, Option[Int]) =
@@ -711,7 +711,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
                 else if (SolverOpt.eq && _equalityDomain.entails(c, pcs.assumptions)) { usedEq = true; true }
                 else if (SolverOpt.groundCoi && groundCoiEntails(c)) { usedCoi = true; true }
                 else if (SolverOpt.groundCoi && _groundCoi.lookupMonotone(c, epoch, isCheck, needsModel).contains(true)) { usedCoi = true; true }
-                else if (SolverOpt.cache && _queryCache.lookup(c, epoch, isCheck, needsModel).exists(_._1)) { usedCache = true; true }
+                else if (SolverOpt.anyCache && _queryCache.lookup(c, epoch, isCheck, needsModel).exists(_._1)) { usedCache = true; true }
                 else false
               }
               if (rem.isEmpty) {
@@ -751,7 +751,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
                 if (monoOpt.isDefined) {
                   SolverOptStats.coiHits.incrementAndGet()
                   (monoOpt.get, None)
-                } else if (SolverOpt.cache) {
+                } else if (SolverOpt.anyCache) {
                   _queryCache.lookup(goal, epoch, isCheck, needsModel) match {
                     case Some((res, kind)) =>
                       SolverOptStats.cacheHits.incrementAndGet()
@@ -762,7 +762,9 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
                     case None =>
                       SolverOptStats.cacheMisses.incrementAndGet()
                       val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
-                      _queryCache.store(goal, epoch, r._1, isCheck)
+                      if (r._1 || !_prover.lastCheckTimedOut) {
+                        _queryCache.store(goal, epoch, r._1, isCheck)
+                      }
                       if (SolverOpt.groundCoi) {
                         if (r._1) _groundCoi.storeUnsat(goal, epoch)
                         else if (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))

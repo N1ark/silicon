@@ -28,7 +28,8 @@ object SolverOpt {
   val groundCoi: Boolean = envBool("VIPER_OPT_GROUND_COI")
   val cex: Boolean = envBool("VIPER_OPT_CEX")
   val alphaCache: Boolean = envBool("VIPER_OPT_ALPHA_CACHE")
-  val cache: Boolean = envBool("VIPER_OPT_CACHE") || alphaCache
+  val cache: Boolean = envBool("VIPER_OPT_CACHE")
+  @inline def anyCache: Boolean = cache || alphaCache
   val statsFile: Option[String] = sys.env.get("VIPER_STATS_FILE").filter(_.nonEmpty)
   val profileQueries: Boolean = envBool("VIPER_PROFILE_QUERIES")
   val profileFile: Option[String] = sys.env.get("VIPER_PROFILE_FILE").filter(_.nonEmpty)
@@ -227,7 +228,7 @@ object TermOptHelpers {
 
   @inline def euclidMod(n: BigInt, d: BigInt): BigInt = {
     val r = n % d
-    if (r < 0) r + d else r
+    if (r < 0) r + d.abs else r
   }
 
   @inline def euclidDiv(n: BigInt, d: BigInt): BigInt = {
@@ -1343,6 +1344,7 @@ final class QueryCache {
     pcStack = Nil
     exactMap.clear()
     alphaMap.clear()
+    lastMissedAlphaKey = None
   }
 
   def rebuildFrom(assumptions: Iterable[Term]): Unit = {
@@ -1396,34 +1398,40 @@ final class QueryCache {
   /** Returns Some((result, hitKind)) where hitKind is 0=scope, 1=exact, 2=alpha; or None on miss. */
   def lookup(goal: Term, epoch: Long, isCheck: Boolean, needsModel: Boolean): Option[(Boolean, Int)] = {
     ensureEpoch(epoch)
-    // 1. Monotone ancestor scope proven-true lookup (O(depth))
-    var cur = provenTrueStack
-    while (cur.nonEmpty) {
-      if (cur.head.contains(goal)) {
-        return Some((true, 0))
+    if (SolverOpt.cache) {
+      // 1. Monotone ancestor scope proven-true lookup (O(depth))
+      var cur = provenTrueStack
+      while (cur.nonEmpty) {
+        if (cur.head.contains(goal)) {
+          return Some((true, 0))
+        }
+        cur = cur.tail
       }
-      cur = cur.tail
-    }
 
-    // 2. Exact full-PC cache lookup (O(1))
-    val ek = new ExactKey(epoch, pcXorHash, pcSet, goal)
-    exactMap.get(ek) match {
-      case Some(entry) if canServe(entry, isCheck, needsModel) =>
-        if (entry.result) provenTrueStack.head += goal
-        return Some((entry.result, 1))
-      case _ => ()
+      // 2. Exact full-PC cache lookup (O(1))
+      val ek = new ExactKey(epoch, pcXorHash, pcSet, goal)
+      exactMap.get(ek) match {
+        case Some(entry) if canServe(entry, isCheck, needsModel) =>
+          if (entry.result) provenTrueStack.head += goal
+          return Some((entry.result, 1))
+        case _ => ()
+      }
     }
 
     // 3. Optional alpha-renamed full-PC cache lookup
     if (SolverOpt.alphaCache && pcSet.size <= MaxAlphaPcSize) {
-      val ak = computeAlphaKey(goal, epoch)
-      alphaMap.get(ak) match {
-        case Some(entry) if canServe(entry, isCheck, needsModel) =>
-          if (entry.result) provenTrueStack.head += goal
+      computeAlphaKey(goal, epoch) match {
+        case Some(ak) =>
+          alphaMap.get(ak) match {
+            case Some(entry) if canServe(entry, isCheck, needsModel) =>
+              if (SolverOpt.cache && entry.result) provenTrueStack.head += goal
+              lastMissedAlphaKey = None
+              return Some((entry.result, 2))
+            case _ =>
+              lastMissedAlphaKey = Some((goal, epoch, pcXorHash, ak))
+          }
+        case None =>
           lastMissedAlphaKey = None
-          return Some((entry.result, 2))
-        case _ =>
-          lastMissedAlphaKey = Some((goal, epoch, pcXorHash, ak))
       }
     } else {
       lastMissedAlphaKey = None
@@ -1434,113 +1442,220 @@ final class QueryCache {
 
   def store(goal: Term, epoch: Long, result: Boolean, isCheck: Boolean): Unit = {
     ensureEpoch(epoch)
-    if (result) {
-      provenTrueStack.head += goal
-    }
-    if (exactMap.size >= MaxExactEntries) {
-      exactMap.clear()
-    }
-    val ek = new ExactKey(epoch, pcXorHash, pcSet, goal)
-    val prev = exactMap.get(ek)
-    // Never overwrite a stronger entry (result=true, or fromCheck=false) with a weaker fromCheck=true false entry
-    val shouldWrite = prev match {
-      case None => true
-      case Some(p) => result || (!isCheck && p.fromCheck)
-    }
-    if (shouldWrite) {
-      exactMap.put(ek, CacheEntry(result, fromCheck = isCheck))
+    if (SolverOpt.cache) {
+      if (result) {
+        provenTrueStack.head += goal
+      }
+      if (exactMap.size >= MaxExactEntries) {
+        exactMap.clear()
+      }
+      val ek = new ExactKey(epoch, pcXorHash, pcSet, goal)
+      val prev = exactMap.get(ek)
+      // Never overwrite a stronger entry (result=true, or fromCheck=false) with a weaker fromCheck=true false entry
+      val shouldWrite = prev match {
+        case None => true
+        case Some(p) => result || (!isCheck && p.fromCheck)
+      }
+      if (shouldWrite) {
+        exactMap.put(ek, CacheEntry(result, fromCheck = isCheck))
+      }
     }
 
     if (SolverOpt.alphaCache && pcSet.size <= MaxAlphaPcSize) {
       if (alphaMap.size >= MaxAlphaEntries) {
         alphaMap.clear()
       }
-      val ak = lastMissedAlphaKey match {
-        case Some((g, ep, ph, k)) if g == goal && ep == epoch && ph == pcXorHash => k
+      val akOpt = lastMissedAlphaKey match {
+        case Some((g, ep, ph, k)) if g == goal && ep == epoch && ph == pcXorHash => Some(k)
         case _ => computeAlphaKey(goal, epoch)
       }
       lastMissedAlphaKey = None
-      val prevA = alphaMap.get(ak)
-      val shouldWriteA = prevA match {
-        case None => true
-        case Some(p) => result || (!isCheck && p.fromCheck)
-      }
-      if (shouldWriteA) {
-        alphaMap.put(ak, CacheEntry(result, fromCheck = isCheck))
+      akOpt.foreach { ak =>
+        val prevA = alphaMap.get(ak)
+        val shouldWriteA = prevA match {
+          case None => true
+          case Some(p) => result || (!isCheck && p.fromCheck)
+        }
+        if (shouldWriteA) {
+          alphaMap.put(ak, CacheEntry(result, fromCheck = isCheck))
+        }
       }
     }
   }
 
-  private def computeAlphaKey(goal: Term, epoch: Long): AlphaKey = {
-    val varMap = new mutable.HashMap[Var, Int]()
-    var nextId = 0
+  private def computeAlphaKey(goal: Term, epoch: Long): Option[AlphaKey] = {
+    val freeMap = new mutable.HashMap[Var, Int]()
+    var nextFreeId = 0
+    var ok = true
 
-    def render(t: Term, bindNew: Boolean, sb: java.lang.StringBuilder): Unit = t match {
-      case v: Var =>
-        varMap.get(v) match {
-          case Some(id) =>
-            sb.append('$').append(id)
-          case None =>
-            if (bindNew) {
-              val id = nextId
-              nextId += 1
-              varMap.put(v, id)
-              sb.append('$').append(id).append(':').append(v.sort.id.name)
-              if (v.isWildcard) sb.append('W')
+    def renderTop(t: Term, bindNew: Boolean, sb: java.lang.StringBuilder): Unit = {
+      // Bound variables live on a lexical scope stack with monotonic IDs per top-level term,
+      // so nested Forall/Exists shadowing never collides and PC iteration order stays canonical.
+      val boundScopes = new mutable.ArrayBuffer[mutable.HashMap[Var, Int]]()
+      var nextBoundId = 0
+
+      def lookupBound(v: Var): Int = {
+        var i = boundScopes.length - 1
+        while (i >= 0) {
+          boundScopes(i).get(v) match {
+            case Some(id) => return id
+            case None => i -= 1
+          }
+        }
+        -1
+      }
+
+      def renderSeq(ts: Seq[Term]): Unit = {
+        val it = ts.iterator
+        while (it.hasNext && ok) {
+          render(it.next())
+          if (it.hasNext) sb.append(',')
+        }
+      }
+
+      def render(node: Term): Unit = {
+        if (!ok) return
+        node match {
+          case v: Var =>
+            val bid = lookupBound(v)
+            if (bid >= 0) {
+              sb.append("$B").append(bid).append(':').append(v.sort.id.name)
             } else {
-              sb.append("?(").append(v.sort.id.name).append(if (v.isWildcard) "W)" else ")")
+              freeMap.get(v) match {
+                case Some(id) =>
+                  sb.append("$F").append(id).append(':').append(v.sort.id.name)
+                  if (v.isWildcard) sb.append('W')
+                case None =>
+                  if (bindNew) {
+                    val id = nextFreeId
+                    nextFreeId += 1
+                    freeMap.put(v, id)
+                    sb.append("$F").append(id).append(':').append(v.sort.id.name)
+                    if (v.isWildcard) sb.append('W')
+                  } else {
+                    sb.append("?(").append(v.sort.id.name).append(if (v.isWildcard) "W)" else ")")
+                  }
+              }
             }
+          case IntLiteral(n) => sb.append('#').append(n.toString)
+          case pl: PermLiteral => sb.append('P').append(pl.literal.toString)
+          case True => sb.append('T')
+          case False => sb.append('F')
+          case Null => sb.append('N')
+          case Unit => sb.append('_')
+          case ZeroMask => sb.append("ZM")
+          case PredZeroMask => sb.append("PZM")
+          case sn: SeqNil => sb.append("SeqNil(").append(sn.elementsSort.id.name).append(')')
+          case es: EmptySet => sb.append("EmptySet(").append(es.elementsSort.id.name).append(')')
+          case em: EmptyMultiset => sb.append("EmptyMSet(").append(em.elementsSort.id.name).append(')')
+          case em: EmptyMap =>
+            sb.append("EmptyMap(").append(em.keySort.id.name).append(',').append(em.valueSort.id.name).append(')')
+          case sw: SortWrapper =>
+            sb.append("SW(").append(sw.to.id.name).append(',')
+            render(sw.t)
+            sb.append(')')
+          case d: Distinct =>
+            sb.append("Distinct(")
+            val names = d.ts.map(_.id.name).toSeq.sorted
+            val it = names.iterator
+            while (it.hasNext) {
+              sb.append(it.next())
+              if (it.hasNext) sb.append(',')
+            }
+            sb.append(')')
+          case l: Lookup =>
+            sb.append("Lookup(").append(l.field).append(',')
+            render(l.fvf); sb.append(','); render(l.at); sb.append(')')
+          case pl: PermLookup =>
+            sb.append("PermLookup(").append(pl.field).append(',')
+            render(pl.pm); sb.append(','); render(pl.at); sb.append(')')
+          case ft: FieldTrigger =>
+            sb.append("FieldTrigger(").append(ft.field).append(',')
+            render(ft.fvf); sb.append(','); render(ft.at); sb.append(')')
+          case dom: Domain =>
+            sb.append("Domain(").append(dom.field).append(',')
+            render(dom.fvf); sb.append(')')
+          case pl: PredicateLookup =>
+            sb.append("PredLookup(").append(pl.predname).append(',')
+            render(pl.psf)
+            if (pl.args.nonEmpty) { sb.append(','); renderSeq(pl.args) }
+            sb.append(')')
+          case ppl: PredicatePermLookup =>
+            sb.append("PredPermLookup(").append(ppl.predname).append(',')
+            render(ppl.pm)
+            if (ppl.args.nonEmpty) { sb.append(','); renderSeq(ppl.args) }
+            sb.append(')')
+          case pt: PredicateTrigger =>
+            sb.append("PredTrigger(").append(pt.predname).append(',')
+            render(pt.psf)
+            if (pt.args.nonEmpty) { sb.append(','); renderSeq(pt.args) }
+            sb.append(')')
+          case pd: PredicateDomain =>
+            sb.append("PredDomain(").append(pd.predname).append(',')
+            render(pd.psf); sb.append(')')
+          case app: App =>
+            sb.append('A').append(app.applicable.id.name).append(':').append(app.sort.id.name).append('(')
+            renderSeq(app.args)
+            sb.append(')')
+          case q: Quantification =>
+            sb.append('Q').append(q.q.fullName).append('[')
+            val scope = new mutable.HashMap[Var, Int]()
+            var first = true
+            q.vars.foreach { v =>
+              if (!first) sb.append(',')
+              first = false
+              val bid = nextBoundId
+              nextBoundId += 1
+              scope.put(v, bid)
+              sb.append(bid).append(':').append(v.sort.id.name)
+            }
+            boundScopes += scope
+            sb.append("](")
+            render(q.body)
+            if (q.triggers.nonEmpty) {
+              sb.append("|T[")
+              val tit = q.triggers.iterator
+              while (tit.hasNext && ok) {
+                sb.append('{')
+                renderSeq(tit.next().p)
+                sb.append('}')
+                if (tit.hasNext) sb.append(',')
+              }
+              sb.append(']')
+            }
+            sb.append(')')
+            boundScopes.remove(boundScopes.length - 1)
+          case _: BinaryOp[_] | _: UnaryOp[_] | _: Ite | _: And | _: Or |
+               _: FractionPerm | _: IsValidPermVal | _: IsReadPermVar |
+               _: SeqRanged | _: SeqSingleton | _: SeqUpdate | _: MapUpdate |
+               _: SingletonSet | _: SingletonMultiset | _: MagicWandSnapshot |
+               _: HeapLookup | _: HeapUpdate | _: IdenticalOnKnownLocations |
+               _: GoodMask | _: MaskSum | _: MaskDiff | _: MaskAdd |
+               _: MergeHeaps | _: HeapsOverlap =>
+            sb.append(node.getClass.getSimpleName).append(':').append(node.sort.id.name).append('(')
+            renderSeq(node.subterms)
+            sb.append(')')
+          case _ =>
+            ok = false
         }
-      case IntLiteral(n) => sb.append('#').append(n.toString)
-      case pl: PermLiteral => sb.append('P').append(pl.literal.toString)
-      case True => sb.append('T')
-      case False => sb.append('F')
-      case Null => sb.append('N')
-      case Unit => sb.append('_')
-      case app: App =>
-        sb.append('A').append(app.applicable.id.name).append('(')
-        val it = app.args.iterator
-        while (it.hasNext) {
-          render(it.next(), bindNew, sb)
-          if (it.hasNext) sb.append(',')
-        }
-        sb.append(')')
-      case q: Quantification =>
-        sb.append('Q').append(q.q.fullName).append('[').append(q.vars.length).append("](")
-        val saved = q.vars.map(v => (v, varMap.get(v)))
-        var qidx = 0
-        q.vars.foreach { v =>
-          varMap.put(v, -1 - qidx)
-          qidx += 1
-        }
-        render(q.body, bindNew, sb)
-        sb.append(')')
-        saved.foreach {
-          case (v, Some(old)) => varMap.put(v, old)
-          case (v, None) => varMap.remove(v)
-        }
-      case _ =>
-        sb.append(t.getClass.getSimpleName).append('(')
-        val subs = t.subterms
-        val it = subs.iterator
-        while (it.hasNext) {
-          render(it.next(), bindNew, sb)
-          if (it.hasNext) sb.append(',')
-        }
-        sb.append(')')
+      }
+
+      render(t)
     }
 
     // 1. Canonicalise goal first, binding its variables in DFS order
     val gsb = new java.lang.StringBuilder(64)
-    render(goal, bindNew = true, gsb)
+    renderTop(goal, bindNew = true, gsb)
+    if (!ok) return None
     val goalStr = gsb.toString
 
     // 2. Sort PC assumptions by their skeleton (using already-bound goal vars, "?" for unbound)
     val withSkel = pcSet.toArray.map { a =>
       val ssb = new java.lang.StringBuilder(48)
-      render(a, bindNew = false, ssb)
+      renderTop(a, bindNew = false, ssb)
       (ssb.toString, a)
     }
+    if (!ok) return None
     java.util.Arrays.sort(withSkel, new java.util.Comparator[(String, Term)] {
       override def compare(x: (String, Term), y: (String, Term)): Int = x._1.compareTo(y._1)
     })
@@ -1550,12 +1665,13 @@ final class QueryCache {
     var i = 0
     while (i < withSkel.length) {
       val asb = new java.lang.StringBuilder(48)
-      render(withSkel(i)._2, bindNew = true, asb)
+      renderTop(withSkel(i)._2, bindNew = true, asb)
+      if (!ok) return None
       pcBuilder += asb.toString
       i += 1
     }
 
-    AlphaKey(epoch, goalStr, pcBuilder.result())
+    Some(AlphaKey(epoch, goalStr, pcBuilder.result()))
   }
 }
 

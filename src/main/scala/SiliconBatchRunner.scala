@@ -6,6 +6,7 @@ import java.io.{BufferedWriter, FileWriter}
 import java.nio.file.{Files, Paths}
 import scala.collection.mutable
 import viper.silicon.decider.{QueryProfiler, SolverOpt, SolverOptStats}
+import viper.silicon.state.terms.FlyweightPoolRegistry
 import viper.silver.reporter.NoopReporter
 import viper.silver.verifier.{
   Failure => SilFailure,
@@ -52,6 +53,7 @@ object SiliconBatchRunner {
     entry: FileEntry
   ): (String, Int, Double, Double, Double, Double, Double, Double, Boolean, String) = {
     SolverOptStats.resetAll()
+    FlyweightPoolRegistry.clearAll()
 
     val fe = new SiliconFrontend(NoopReporter)
     fe.setVerifier(silicon)

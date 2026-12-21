@@ -100,23 +100,38 @@ final class PermDomain {
 
   /** Learn universal return-value bounds of Perm-sorted functions from global axioms (depth 0). */
   def learnGlobalAxiom(term: Term): Unit = {
+    def isUniversalDistinctVarArgs(args: Seq[Term], qvars: Set[Var]): Boolean = {
+      val seen = new mutable.HashSet[Var]()
+      var i = 0
+      while (i < args.length) {
+        args(i) match {
+          case v: Var if qvars.contains(v) && seen.add(v) => ()
+          case _ => return false
+        }
+        i += 1
+      }
+      true
+    }
+
     def extractFromBody(body: Term, qvars: Set[Var], depth: Int): Unit = {
       if (depth > 6) return
       body match {
         case and: And => and.ts.foreach(extractFromBody(_, qvars, depth + 1))
-        case PermLess(pl: PermLiteral, app: App) if app.sort == sorts.Perm && app.args.forall(a => a == Unit || a.isInstanceOf[Var] && qvars.contains(a.asInstanceOf[Var])) =>
+        case PermLess(pl: PermLiteral, app: App) if app.sort == sorts.Perm && isUniversalDistinctVarArgs(app.args, qvars) =>
           tightenFunBound(app.applicable.id.name, PermInterval.gt(pl.literal))
-        case PermLess(app: App, pl: PermLiteral) if app.sort == sorts.Perm && app.args.forall(a => a == Unit || a.isInstanceOf[Var] && qvars.contains(a.asInstanceOf[Var])) =>
+        case PermLess(app: App, pl: PermLiteral) if app.sort == sorts.Perm && isUniversalDistinctVarArgs(app.args, qvars) =>
           tightenFunBound(app.applicable.id.name, PermInterval.lt(pl.literal))
-        case PermAtMost(pl: PermLiteral, app: App) if app.sort == sorts.Perm && app.args.forall(a => a == Unit || a.isInstanceOf[Var] && qvars.contains(a.asInstanceOf[Var])) =>
+        case PermAtMost(pl: PermLiteral, app: App) if app.sort == sorts.Perm && isUniversalDistinctVarArgs(app.args, qvars) =>
           tightenFunBound(app.applicable.id.name, PermInterval.ge(pl.literal))
-        case PermAtMost(app: App, pl: PermLiteral) if app.sort == sorts.Perm && app.args.forall(a => a == Unit || a.isInstanceOf[Var] && qvars.contains(a.asInstanceOf[Var])) =>
+        case PermAtMost(app: App, pl: PermLiteral) if app.sort == sorts.Perm && isUniversalDistinctVarArgs(app.args, qvars) =>
           tightenFunBound(app.applicable.id.name, PermInterval.le(pl.literal))
         case _ => ()
       }
     }
     term match {
-      case q: Quantification if q.q == Forall => extractFromBody(q.body, q.vars.toSet, 0)
+      case q: Quantification if q.q == Forall && q.vars.distinct.size == q.vars.size =>
+        extractFromBody(q.body, q.vars.toSet, 0)
+      case _: Quantification => ()
       case _ => extractFromBody(term, Set.empty, 0)
     }
   }
@@ -910,15 +925,16 @@ final class CexModelCache {
     var knownExactSat: Boolean,
     var knownFeasible: Boolean,
     var nonUnsatChecks: Int,
-    var model: Option[GroundModel]
+    var model: Option[GroundModel],
+    var modelIsExactSat: Boolean
   )
 
   private var epoch: Long = -1L
-  private var stack: List[ScopeFrame] = List(new ScopeFrame(false, false, 0, None))
+  private var stack: List[ScopeFrame] = List(new ScopeFrame(false, false, 0, None, false))
 
   def reset(): Unit = {
     epoch = -1L
-    stack = List(new ScopeFrame(false, false, 0, None))
+    stack = List(new ScopeFrame(false, false, 0, None, false))
   }
 
   private def ensureEpoch(ep: Long): Unit = {
@@ -929,13 +945,14 @@ final class CexModelCache {
         f.knownFeasible = false
         f.nonUnsatChecks = 0
         f.model = None
+        f.modelIsExactSat = false
       }
     }
   }
 
   def pushScope(): Unit = {
     val top = stack.head
-    stack = new ScopeFrame(top.knownExactSat, top.knownFeasible, 0, top.model) :: stack
+    stack = new ScopeFrame(top.knownExactSat, top.knownFeasible, 0, top.model, top.modelIsExactSat) :: stack
   }
 
   def popScope(): Unit = {
@@ -943,10 +960,18 @@ final class CexModelCache {
       case child :: parent :: rest =>
         if (child.knownExactSat) parent.knownExactSat = true
         if (child.knownFeasible) parent.knownFeasible = true
-        if (child.model.isDefined && parent.model.isEmpty) parent.model = child.model
+        if (child.model.isDefined) {
+          if (child.modelIsExactSat && (!parent.modelIsExactSat || parent.model.isEmpty)) {
+            parent.model = child.model
+            parent.modelIsExactSat = true
+          } else if (parent.model.isEmpty) {
+            parent.model = child.model
+            parent.modelIsExactSat = false
+          }
+        }
         stack = parent :: rest
       case _ =>
-        stack = List(new ScopeFrame(false, false, 0, None))
+        stack = List(new ScopeFrame(false, false, 0, None, false))
     }
   }
 
@@ -955,13 +980,14 @@ final class CexModelCache {
     if (!top.knownFeasible && top.model.isEmpty && top.nonUnsatChecks == 0) return
     top.model match {
       case Some(m) if m.evalBool(t).contains(true) =>
-        // Saved model M still satisfies PC ∧ t — keep knownFeasible & model!
-        ()
+        // Saved model M still satisfies PC ∧ t — only preserve knownExactSat if M itself came from exact Sat!
+        if (!top.modelIsExactSat) top.knownExactSat = false
       case _ =>
         top.knownExactSat = false
         top.knownFeasible = false
         top.nonUnsatChecks = 0
         top.model = None
+        top.modelIsExactSat = false
     }
   }
 
@@ -991,14 +1017,22 @@ final class CexModelCache {
       val f = cur.head
       f.knownFeasible = true
       if (exactSat) f.knownExactSat = true
-      if (optModel.isDefined && f.model.isEmpty) f.model = optModel
+      if (optModel.isDefined) {
+        if (exactSat) {
+          f.model = optModel
+          f.modelIsExactSat = true
+        } else if (f.model.isEmpty) {
+          f.model = optModel
+          f.modelIsExactSat = false
+        }
+      }
       cur = cur.tail
     }
   }
 
   /**
    * Returns true iff we can safely short-circuit `deciderAssert(goal)` to `false` (non-unsat).
-   * For `isCheck == false` (user verification obligations), ONLY exact `Sat` models are ever used.
+   * For `isCheck == false` (user verification obligations), ONLY exact `Sat` results and exact `Sat` models are ever used.
    * For `isCheck == true` (Silicon internal feasibility/alias/perm heuristics), saturated non-timeout `Unknown` models are also used.
    */
   def provesSat(
@@ -1014,7 +1048,8 @@ final class CexModelCache {
     val feasible = if (isCheck) top.knownFeasible else top.knownExactSat
     if (!feasible) return false
     if (goal == False) return true
-    if (top.model.exists(_.evalBool(goal).contains(false))) return true
+    val canUseModel = if (isCheck) top.model.isDefined else (top.model.isDefined && top.modelIsExactSat)
+    if (canUseModel && top.model.exists(_.evalBool(goal).contains(false))) return true
     if (domainContradicts(goal)) return true
     false
   }
