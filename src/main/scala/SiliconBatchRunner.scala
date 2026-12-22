@@ -212,9 +212,12 @@ object SiliconBatchRunner {
           s""""prover_check_calls":${SolverOptStats.proverCheckCalls.get()},"smoke_checks":${SolverOptStats.smokeChecks.get()},""" +
           s""""known_true_hits":${SolverOptStats.knownTrueHits.get()},"analysis_hits":${SolverOptStats.analysisHits.get()},""" +
           s""""interval_hits":${SolverOptStats.intervalHits.get()},"eq_hits":${SolverOptStats.eqHits.get()},""" +
-          s""""perm_hits":${SolverOptStats.permHits.get()},"coi_hits":${SolverOptStats.coiHits.get()},"cex_hits":${SolverOptStats.cexHits.get()},""" +
+          s""""perm_hits":${SolverOptStats.permHits.get()},"coi_hits":${SolverOptStats.coiHits.get()},""" +
+          s""""coi_monotone_exact_sat_hits":${SolverOptStats.coiMonotoneExactSatHits.get()},"coi_monotone_unknown_hits":${SolverOptStats.coiMonotoneUnknownHits.get()},""" +
+          s""""cex_hits":${SolverOptStats.cexHits.get()},"cex_exact_sat_hits":${SolverOptStats.cexExactSatHits.get()},"cex_unknown_derived_hits":${SolverOptStats.cexUnknownDerivedHits.get()},""" +
           s""""cache_hits":${SolverOptStats.cacheHits.get()},"cache_exact_hits":${SolverOptStats.cacheExactHits.get()},""" +
           s""""cache_alpha_hits":${SolverOptStats.cacheAlphaHits.get()},"cache_scope_hits":${SolverOptStats.cacheScopeHits.get()},""" +
+          s""""cache_sat_hits":${SolverOptStats.cacheSatHits.get()},"cache_unsat_hits":${SolverOptStats.cacheUnsatHits.get()},"cache_unknown_hits":${SolverOptStats.cacheUnknownHits.get()},""" +
           s""""cache_misses":${SolverOptStats.cacheMisses.get()},""" +
           s""""smt_calls":${SolverOptStats.smtCalls.get()},"smt_assert_calls":${SolverOptStats.smtAssertCalls.get()},""" +
           s""""smt_smoke_calls":${SolverOptStats.smtSmokeCalls.get()},"smt_saturate_calls":${SolverOptStats.smtSaturateCalls.get()},""" +

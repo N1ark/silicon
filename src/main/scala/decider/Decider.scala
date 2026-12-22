@@ -557,9 +557,14 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
         pcs.markPathInfeasible(true)
         return true
       }
-      if (SolverOpt.cex && _cexCache.isKnownSat(_prover.axiomEpoch, forCheck = !isAssert)) {
-        SolverOptStats.cexHits.incrementAndGet()
-        return false
+      if (SolverOpt.cex) {
+        val cexKind = _cexCache.isKnownSatKind(_prover.axiomEpoch, forCheck = !isAssert)
+        if (cexKind != 0) {
+          SolverOptStats.cexHits.incrementAndGet()
+          if (cexKind == 1) SolverOptStats.cexExactSatHits.incrementAndGet()
+          else SolverOptStats.cexUnknownDerivedHits.incrementAndGet()
+          return false
+        }
       }
       val timeout = if (isAssert) Verifier.config.assertTimeout.toOption else Verifier.config.checkTimeout.toOption
       val t0 = if (SolverOpt.profileQueries) System.nanoTime() else 0L
@@ -577,7 +582,8 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       } finally {
         if (SolverOpt.cex) _prover.setOnSatCallback(null)
       }
-      if (SolverOpt.cex && !result && (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
+      val allowUnknown = !SolverOpt.noUnknownReuse
+      if (SolverOpt.cex && !result && (_prover.lastCheckResult == Sat || (allowUnknown && _prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
         _cexCache.recordNonUnsat(ep, _prover.lastCheckResult == Sat, capturedModel)
       }
       if (SolverOpt.profileQueries) QueryProfiler.recordSmoke(result, System.nanoTime() - t0)
@@ -710,7 +716,7 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
                 else if (SolverOpt.interval && _intervalDomain.entails(c)) { usedInterval = true; true }
                 else if (SolverOpt.eq && _equalityDomain.entails(c, pcs.assumptions)) { usedEq = true; true }
                 else if (SolverOpt.groundCoi && groundCoiEntails(c)) { usedCoi = true; true }
-                else if (SolverOpt.groundCoi && _groundCoi.lookupMonotone(c, epoch, isCheck, needsModel).contains(true)) { usedCoi = true; true }
+                else if (SolverOpt.groundCoi && _groundCoi.lookupMonotone(c, epoch, isCheck, needsModel).exists(_._1)) { usedCoi = true; true }
                 else if (SolverOpt.anyCache && _queryCache.lookup(c, epoch, isCheck, needsModel).exists(_._1)) { usedCache = true; true }
                 else false
               }
@@ -719,7 +725,11 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
                 else if (usedInterval) { SolverOptStats.analysisHits.incrementAndGet(); SolverOptStats.intervalHits.incrementAndGet() }
                 else if (usedEq) { SolverOptStats.analysisHits.incrementAndGet(); SolverOptStats.eqHits.incrementAndGet() }
                 else if (usedCoi) { SolverOptStats.coiHits.incrementAndGet() }
-                else if (usedCache) { SolverOptStats.cacheHits.incrementAndGet(); SolverOptStats.cacheExactHits.incrementAndGet() }
+                else if (usedCache) {
+                  SolverOptStats.cacheHits.incrementAndGet()
+                  SolverOptStats.cacheExactHits.incrementAndGet()
+                  SolverOptStats.cacheUnsatHits.incrementAndGet()
+                }
                 else SolverOptStats.knownTrueHits.incrementAndGet()
                 None
               } else Some((And(rem), 0))
@@ -743,43 +753,64 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
               } else if (SolverOpt.groundCoi && groundCoiEntails(goal)) {
                 SolverOptStats.coiHits.incrementAndGet()
                 (true, None)
-              } else if (SolverOpt.cex && _cexCache.provesSat(goal, epoch, isCheck, needsModel, cheapDomainsContradict)) {
-                SolverOptStats.cexHits.incrementAndGet()
-                (false, None)
               } else {
-                val monoOpt = if (SolverOpt.groundCoi) _groundCoi.lookupMonotone(goal, epoch, isCheck, needsModel) else None
-                if (monoOpt.isDefined) {
-                  SolverOptStats.coiHits.incrementAndGet()
-                  (monoOpt.get, None)
-                } else if (SolverOpt.anyCache) {
-                  _queryCache.lookup(goal, epoch, isCheck, needsModel) match {
-                    case Some((res, kind)) =>
-                      SolverOptStats.cacheHits.incrementAndGet()
-                      if (kind == 0) SolverOptStats.cacheScopeHits.incrementAndGet()
-                      else if (kind == 1) SolverOptStats.cacheExactHits.incrementAndGet()
-                      else SolverOptStats.cacheAlphaHits.incrementAndGet()
-                      (res, None)
-                    case None =>
-                      SolverOptStats.cacheMisses.incrementAndGet()
-                      val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
-                      if (r._1 || !_prover.lastCheckTimedOut) {
-                        _queryCache.store(goal, epoch, r._1, isCheck)
-                      }
-                      if (SolverOpt.groundCoi) {
-                        if (r._1) _groundCoi.storeUnsat(goal, epoch)
-                        else if (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))
-                          _groundCoi.storeSat(goal, epoch, exactSat = _prover.lastCheckResult == Sat)
-                      }
-                      r
-                  }
+                val cexKind =
+                  if (SolverOpt.cex) _cexCache.provesSatKind(goal, epoch, isCheck, needsModel, cheapDomainsContradict)
+                  else 0
+                if (cexKind != 0) {
+                  SolverOptStats.cexHits.incrementAndGet()
+                  if (cexKind == 1) SolverOptStats.cexExactSatHits.incrementAndGet()
+                  else SolverOptStats.cexUnknownDerivedHits.incrementAndGet()
+                  (false, None)
                 } else {
-                  val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
-                  if (SolverOpt.groundCoi) {
-                    if (r._1) _groundCoi.storeUnsat(goal, epoch)
-                    else if (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))
-                      _groundCoi.storeSat(goal, epoch, exactSat = _prover.lastCheckResult == Sat)
+                  val monoOpt = if (SolverOpt.groundCoi) _groundCoi.lookupMonotone(goal, epoch, isCheck, needsModel) else None
+                  if (monoOpt.isDefined) {
+                    val (monoRes, monoExactSat) = monoOpt.get
+                    SolverOptStats.coiHits.incrementAndGet()
+                    if (!monoRes) {
+                      if (monoExactSat) SolverOptStats.coiMonotoneExactSatHits.incrementAndGet()
+                      else SolverOptStats.coiMonotoneUnknownHits.incrementAndGet()
+                    }
+                    (monoRes, None)
+                  } else if (SolverOpt.anyCache) {
+                    _queryCache.lookup(goal, epoch, isCheck, needsModel) match {
+                      case Some((res, kind, exactSat)) =>
+                        SolverOptStats.cacheHits.incrementAndGet()
+                        if (kind == 0) SolverOptStats.cacheScopeHits.incrementAndGet()
+                        else if (kind == 1) SolverOptStats.cacheExactHits.incrementAndGet()
+                        else SolverOptStats.cacheAlphaHits.incrementAndGet()
+                        if (res) SolverOptStats.cacheUnsatHits.incrementAndGet()
+                        else if (exactSat) SolverOptStats.cacheSatHits.incrementAndGet()
+                        else SolverOptStats.cacheUnknownHits.incrementAndGet()
+                        (res, None)
+                      case None =>
+                        SolverOptStats.cacheMisses.incrementAndGet()
+                        val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
+                        val allowUnknown = !SolverOpt.noUnknownReuse
+                        val isExactSat = !r._1 && _prover.lastCheckResult == Sat
+                        val isNonTimeoutUnknown = !r._1 && _prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut
+                        if (r._1 || isExactSat || (allowUnknown && isNonTimeoutUnknown)) {
+                          _queryCache.store(goal, epoch, r._1, isCheck, exactSat = isExactSat)
+                        }
+                        if (SolverOpt.groundCoi) {
+                          if (r._1) _groundCoi.storeUnsat(goal, epoch)
+                          else if (isExactSat || (allowUnknown && isNonTimeoutUnknown))
+                            _groundCoi.storeSat(goal, epoch, exactSat = isExactSat)
+                        }
+                        r
+                    }
+                  } else {
+                    val r = deciderAssertInternal(goal, timeout, analysisInfos, isCheck)
+                    if (SolverOpt.groundCoi) {
+                      val allowUnknown = !SolverOpt.noUnknownReuse
+                      val isExactSat = !r._1 && _prover.lastCheckResult == Sat
+                      val isNonTimeoutUnknown = !r._1 && _prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut
+                      if (r._1) _groundCoi.storeUnsat(goal, epoch)
+                      else if (isExactSat || (allowUnknown && isNonTimeoutUnknown))
+                        _groundCoi.storeSat(goal, epoch, exactSat = isExactSat)
+                    }
+                    r
                   }
-                  r
                 }
               }
           }
@@ -805,7 +836,8 @@ trait DefaultDeciderProvider extends VerifierComponent { this: Verifier =>
       } finally {
         if (SolverOpt.cex) _prover.setOnSatCallback(null)
       }
-      if (SolverOpt.cex && !res && (_prover.lastCheckResult == Sat || (_prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
+      val allowUnknown = !SolverOpt.noUnknownReuse
+      if (SolverOpt.cex && !res && (_prover.lastCheckResult == Sat || (allowUnknown && _prover.lastCheckResult == Unknown && !_prover.lastCheckTimedOut))) {
         _cexCache.recordNonUnsat(ep, _prover.lastCheckResult == Sat, capturedModel)
       }
       if (SolverOpt.profileQueries) {

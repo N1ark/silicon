@@ -669,8 +669,9 @@ final class GroundCoiEngine {
     }
   }
 
-  /** Monotone subset/superset lookup with 64-bit bloom prefilter (works for ANY pcSize, including pcSize > 48!). */
-  def lookupMonotone(goal: Term, epoch: Long, isCheck: Boolean, needsModel: Boolean): Option[Boolean] = {
+  /** Monotone subset/superset lookup with 64-bit bloom prefilter (works for ANY pcSize, including pcSize > 48!).
+   *  Returns Some((result, exactSat)) where result=true is UNSAT, result=false is Sat (exactSat=true) or Unknown (exactSat=false). */
+  def lookupMonotone(goal: Term, epoch: Long, isCheck: Boolean, needsModel: Boolean): Option[(Boolean, Boolean)] = {
     val key = (epoch, goal)
     val curSize = pcSet.size
     val curB = pcBloom
@@ -679,7 +680,7 @@ final class GroundCoiEngine {
         var cur = sets
         while (cur.nonEmpty) {
           val (s, sb) = cur.head
-          if (s.size <= curSize && (sb & curB) == sb && s.forall(pcSet.contains)) return Some(true)
+          if (s.size <= curSize && (sb & curB) == sb && s.forall(pcSet.contains)) return Some((true, false))
           cur = cur.tail
         }
       case None => ()
@@ -690,7 +691,9 @@ final class GroundCoiEngine {
           var cur = sets
           while (cur.nonEmpty) {
             val (s, sb, exactSat) = cur.head
-            if ((exactSat || isCheck) && curSize <= s.size && (curB & sb) == curB && pcSet.forall(s.contains)) return Some(false)
+            val allowed = exactSat || (isCheck && !SolverOpt.noUnknownReuse)
+            if (allowed && curSize <= s.size && (curB & sb) == curB && pcSet.forall(s.contains))
+              return Some((false, exactSat))
             cur = cur.tail
           }
         case None => ()
@@ -712,6 +715,7 @@ final class GroundCoiEngine {
 
   /** Store non-unsat result (exactSat=true if solver returned Sat; false if non-timeout Unknown, served only to isCheck=true). */
   def storeSat(goal: Term, epoch: Long, exactSat: Boolean): Unit = {
+    if (!exactSat && SolverOpt.noUnknownReuse) return
     if (satSets.size >= MaxMonotoneGoals) satSets.clear()
     val key = (epoch, goal)
     val prev = satSets.getOrElse(key, Nil)
@@ -991,10 +995,17 @@ final class CexModelCache {
     }
   }
 
-  def isKnownSat(ep: Long, forCheck: Boolean): Boolean = {
+  /** Returns 0 = not known, 1 = exact SAT, 2 = unknown-derived feasibility. */
+  def isKnownSatKind(ep: Long, forCheck: Boolean): Int = {
     ensureEpoch(ep)
-    if (forCheck) stack.head.knownFeasible else stack.head.knownExactSat
+    val top = stack.head
+    if (top.knownExactSat) 1
+    else if (forCheck && !SolverOpt.noUnknownReuse && top.knownFeasible) 2
+    else 0
   }
+
+  def isKnownSat(ep: Long, forCheck: Boolean): Boolean =
+    isKnownSatKind(ep, forCheck) != 0
 
   def hasModel(ep: Long): Boolean = {
     ensureEpoch(ep)
@@ -1010,6 +1021,7 @@ final class CexModelCache {
 
   /** Record Sat or non-timeout Unknown (exactSat=true iff solver returned Sat). */
   def recordNonUnsat(ep: Long, exactSat: Boolean, optModel: Option[GroundModel]): Unit = {
+    if (!exactSat && SolverOpt.noUnknownReuse) return
     ensureEpoch(ep)
     stack.head.nonUnsatChecks += 1
     var cur = stack
@@ -1031,28 +1043,40 @@ final class CexModelCache {
   }
 
   /**
-   * Returns true iff we can safely short-circuit `deciderAssert(goal)` to `false` (non-unsat).
-   * For `isCheck == false` (user verification obligations), ONLY exact `Sat` results and exact `Sat` models are ever used.
-   * For `isCheck == true` (Silicon internal feasibility/alias/perm heuristics), saturated non-timeout `Unknown` models are also used.
+   * Returns 0 (cannot short-circuit), 1 (proven by exact SAT / exact-SAT model),
+   * or 2 (derived from non-timeout Unknown / Unknown model on isCheck=true).
+   * When VIPER_OPT_NO_UNKNOWN_REUSE=1, never returns 2.
    */
+  def provesSatKind(
+    goal: Term,
+    ep: Long,
+    isCheck: Boolean,
+    needsModel: Boolean,
+    domainContradicts: Term => Boolean
+  ): Int = {
+    if (needsModel) return 0
+    ensureEpoch(ep)
+    val top = stack.head
+    val allowUnknown = isCheck && !SolverOpt.noUnknownReuse
+    val feasible = if (allowUnknown) top.knownFeasible else top.knownExactSat
+    if (!feasible) return 0
+    if (goal == False) return if (top.knownExactSat) 1 else 2
+    val canUseModel = if (allowUnknown) top.model.isDefined else (top.model.isDefined && top.modelIsExactSat)
+    if (canUseModel && top.model.exists(_.evalBool(goal).contains(false))) {
+      return if (top.knownExactSat && top.modelIsExactSat) 1 else 2
+    }
+    if (domainContradicts(goal)) return if (top.knownExactSat) 1 else 2
+    0
+  }
+
   def provesSat(
     goal: Term,
     ep: Long,
     isCheck: Boolean,
     needsModel: Boolean,
     domainContradicts: Term => Boolean
-  ): Boolean = {
-    if (needsModel) return false
-    ensureEpoch(ep)
-    val top = stack.head
-    val feasible = if (isCheck) top.knownFeasible else top.knownExactSat
-    if (!feasible) return false
-    if (goal == False) return true
-    val canUseModel = if (isCheck) top.model.isDefined else (top.model.isDefined && top.modelIsExactSat)
-    if (canUseModel && top.model.exists(_.evalBool(goal).contains(false))) return true
-    if (domainContradicts(goal)) return true
-    false
-  }
+  ): Boolean =
+    provesSatKind(goal, ep, isCheck, needsModel, domainContradicts) != 0
 
   /** Collect free ground Vars of sorts Ref/Int/Bool/Perm from goal and assumptions (capped at maxVars). */
   def collectCandidateVars(goal: Term, assumptions: InsertionOrderedSet[Term], maxVars: Int = 48): Seq[Term] = {

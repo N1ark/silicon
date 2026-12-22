@@ -30,6 +30,7 @@ object SolverOpt {
   val alphaCache: Boolean = envBool("VIPER_OPT_ALPHA_CACHE")
   val cache: Boolean = envBool("VIPER_OPT_CACHE")
   @inline def anyCache: Boolean = cache || alphaCache
+  val noUnknownReuse: Boolean = envBool("VIPER_OPT_NO_UNKNOWN_REUSE")
   val statsFile: Option[String] = sys.env.get("VIPER_STATS_FILE").filter(_.nonEmpty)
   val profileQueries: Boolean = envBool("VIPER_PROFILE_QUERIES")
   val profileFile: Option[String] = sys.env.get("VIPER_PROFILE_FILE").filter(_.nonEmpty)
@@ -60,11 +61,18 @@ object SolverOptStats {
   val eqHits = new AtomicLong(0L)
   val permHits = new AtomicLong(0L)
   val coiHits = new AtomicLong(0L)
+  val coiMonotoneExactSatHits = new AtomicLong(0L)
+  val coiMonotoneUnknownHits = new AtomicLong(0L)
   val cexHits = new AtomicLong(0L)
+  val cexExactSatHits = new AtomicLong(0L)
+  val cexUnknownDerivedHits = new AtomicLong(0L)
   val cacheHits = new AtomicLong(0L)
   val cacheExactHits = new AtomicLong(0L)
   val cacheAlphaHits = new AtomicLong(0L)
   val cacheScopeHits = new AtomicLong(0L)
+  val cacheSatHits = new AtomicLong(0L)
+  val cacheUnsatHits = new AtomicLong(0L)
+  val cacheUnknownHits = new AtomicLong(0L)
   val cacheMisses = new AtomicLong(0L)
 
   val smtCalls = new AtomicLong(0L)
@@ -95,11 +103,18 @@ object SolverOptStats {
     eqHits.set(0L)
     permHits.set(0L)
     coiHits.set(0L)
+    coiMonotoneExactSatHits.set(0L)
+    coiMonotoneUnknownHits.set(0L)
     cexHits.set(0L)
+    cexExactSatHits.set(0L)
+    cexUnknownDerivedHits.set(0L)
     cacheHits.set(0L)
     cacheExactHits.set(0L)
     cacheAlphaHits.set(0L)
     cacheScopeHits.set(0L)
+    cacheSatHits.set(0L)
+    cacheUnsatHits.set(0L)
+    cacheUnknownHits.set(0L)
     cacheMisses.set(0L)
     smtCalls.set(0L)
     smtAssertCalls.set(0L)
@@ -150,11 +165,18 @@ object SolverOptStats {
            |  "eq_hits": ${eqHits.get()},
            |  "perm_hits": ${permHits.get()},
            |  "coi_hits": ${coiHits.get()},
+           |  "coi_monotone_exact_sat_hits": ${coiMonotoneExactSatHits.get()},
+           |  "coi_monotone_unknown_hits": ${coiMonotoneUnknownHits.get()},
            |  "cex_hits": ${cexHits.get()},
+           |  "cex_exact_sat_hits": ${cexExactSatHits.get()},
+           |  "cex_unknown_derived_hits": ${cexUnknownDerivedHits.get()},
            |  "cache_hits": ${cacheHits.get()},
            |  "cache_exact_hits": ${cacheExactHits.get()},
            |  "cache_alpha_hits": ${cacheAlphaHits.get()},
            |  "cache_scope_hits": ${cacheScopeHits.get()},
+           |  "cache_sat_hits": ${cacheSatHits.get()},
+           |  "cache_unsat_hits": ${cacheUnsatHits.get()},
+           |  "cache_unknown_hits": ${cacheUnknownHits.get()},
            |  "cache_misses": ${cacheMisses.get()},
            |  "smt_calls": ${smtCalls.get()},
            |  "smt_assert_calls": ${smtAssertCalls.get()},
@@ -176,7 +198,8 @@ object SolverOptStats {
            |    "interval": ${SolverOpt.interval},
            |    "eq": ${SolverOpt.eq},
            |    "cache": ${SolverOpt.cache},
-           |    "alpha_cache": ${SolverOpt.alphaCache}
+           |    "alpha_cache": ${SolverOpt.alphaCache},
+           |    "no_unknown_reuse": ${SolverOpt.noUnknownReuse}
            |  }
            |}
            |""".stripMargin
@@ -1288,7 +1311,7 @@ final class EqualityDomain {
  * ============================================================================ */
 
 final class QueryCache {
-  private final case class CacheEntry(result: Boolean, fromCheck: Boolean)
+  private final case class CacheEntry(result: Boolean, fromCheck: Boolean, exactSat: Boolean)
 
   private final class ExactKey(
     val epoch: Long,
@@ -1392,18 +1415,19 @@ final class QueryCache {
 
   private def canServe(entry: CacheEntry, isCheck: Boolean, needsModel: Boolean): Boolean = {
     if (entry.result) true
+    else if (SolverOpt.noUnknownReuse && !entry.exactSat) false
     else !needsModel && (!entry.fromCheck || isCheck)
   }
 
-  /** Returns Some((result, hitKind)) where hitKind is 0=scope, 1=exact, 2=alpha; or None on miss. */
-  def lookup(goal: Term, epoch: Long, isCheck: Boolean, needsModel: Boolean): Option[(Boolean, Int)] = {
+  /** Returns Some((result, hitKind, exactSat)) where hitKind is 0=scope, 1=exact, 2=alpha; or None on miss. */
+  def lookup(goal: Term, epoch: Long, isCheck: Boolean, needsModel: Boolean): Option[(Boolean, Int, Boolean)] = {
     ensureEpoch(epoch)
     if (SolverOpt.cache) {
       // 1. Monotone ancestor scope proven-true lookup (O(depth))
       var cur = provenTrueStack
       while (cur.nonEmpty) {
         if (cur.head.contains(goal)) {
-          return Some((true, 0))
+          return Some((true, 0, false))
         }
         cur = cur.tail
       }
@@ -1413,7 +1437,7 @@ final class QueryCache {
       exactMap.get(ek) match {
         case Some(entry) if canServe(entry, isCheck, needsModel) =>
           if (entry.result) provenTrueStack.head += goal
-          return Some((entry.result, 1))
+          return Some((entry.result, 1, entry.exactSat))
         case _ => ()
       }
     }
@@ -1426,7 +1450,7 @@ final class QueryCache {
             case Some(entry) if canServe(entry, isCheck, needsModel) =>
               if (SolverOpt.cache && entry.result) provenTrueStack.head += goal
               lastMissedAlphaKey = None
-              return Some((entry.result, 2))
+              return Some((entry.result, 2, entry.exactSat))
             case _ =>
               lastMissedAlphaKey = Some((goal, epoch, pcXorHash, ak))
           }
@@ -1440,7 +1464,8 @@ final class QueryCache {
     None
   }
 
-  def store(goal: Term, epoch: Long, result: Boolean, isCheck: Boolean): Unit = {
+  def store(goal: Term, epoch: Long, result: Boolean, isCheck: Boolean, exactSat: Boolean = false): Unit = {
+    if (!result && !exactSat && SolverOpt.noUnknownReuse) return
     ensureEpoch(epoch)
     if (SolverOpt.cache) {
       if (result) {
@@ -1454,10 +1479,11 @@ final class QueryCache {
       // Never overwrite a stronger entry (result=true, or fromCheck=false) with a weaker fromCheck=true false entry
       val shouldWrite = prev match {
         case None => true
-        case Some(p) => result || (!isCheck && p.fromCheck)
+        case Some(p) =>
+          result || (!p.result && ((!isCheck && p.fromCheck) || (exactSat && !p.exactSat && (!isCheck || p.fromCheck))))
       }
       if (shouldWrite) {
-        exactMap.put(ek, CacheEntry(result, fromCheck = isCheck))
+        exactMap.put(ek, CacheEntry(result, fromCheck = isCheck, exactSat = exactSat))
       }
     }
 
@@ -1474,10 +1500,11 @@ final class QueryCache {
         val prevA = alphaMap.get(ak)
         val shouldWriteA = prevA match {
           case None => true
-          case Some(p) => result || (!isCheck && p.fromCheck)
+          case Some(p) =>
+            result || (!p.result && ((!isCheck && p.fromCheck) || (exactSat && !p.exactSat && (!isCheck || p.fromCheck))))
         }
         if (shouldWriteA) {
-          alphaMap.put(ak, CacheEntry(result, fromCheck = isCheck))
+          alphaMap.put(ak, CacheEntry(result, fromCheck = isCheck, exactSat = exactSat))
         }
       }
     }

@@ -348,7 +348,7 @@ abstract class ProverStdIO(uniqueId: String,
     SolverOptStats.recordSmtAssert(System.nanoTime() - startNs)
 
     if (!result) {
-      if ((_lastCheckResult == Sat || (_lastCheckResult == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
+      if ((_lastCheckResult == Sat || (!SolverOpt.noUnknownReuse && _lastCheckResult == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
         _onSatCallback()
       }
       retrieveAndSaveModel()
@@ -459,7 +459,7 @@ abstract class ProverStdIO(uniqueId: String,
     _lastCheckTimedOut = result == Unknown && timeout.exists(tMs => tMs > 0 && elapsedMs >= math.max(1, tMs / 2))
     SolverOptStats.recordSmtSmoke(System.nanoTime() - startNs)
 
-    if ((result == Sat || (result == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
+    if ((result == Sat || (!SolverOpt.noUnknownReuse && result == Unknown && !_lastCheckTimedOut)) && _onSatCallback != null) {
       _onSatCallback()
     }
 
